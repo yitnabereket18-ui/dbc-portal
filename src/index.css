@@ -1,0 +1,194 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --bg: #f4f7f5;
+    --surface: #ffffff;
+    --soft: #f0f5f2;
+    --line: #e1e8e4;
+    --line2: #cdd9d2;
+    --fg: #15201a;
+    --muted: #627268;
+    --faint: #8a9a90;
+    --brand: #0e6b45;
+    --brand-d: #0a5236;
+    --brand-fg: #0e6b45;
+    --brand-t: #e4f3ea;
+    --brand-t2: #cfe9da;
+    --good: #0e7a4b;
+    --good-bg: #def3e7;
+    --warn: #9a6212;
+    --warn-bg: #fcf0d4;
+    --bad: #b3261e;
+    --bad-bg: #fce6e3;
+    --info: #2557b5;
+    --info-bg: #e5edfb;
+    --overlay: rgba(10, 24, 17, 0.5);
+    --font-sans: "Raleway", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    color-scheme: light;
+  }
+
+  :root[data-theme="coffee"] {
+    --bg: #f7f4f1;
+    --surface: #ffffff;
+    --soft: #f3ede8;
+    --line: #e7ddd4;
+    --line2: #d6c7ba;
+    --fg: #211712;
+    --muted: #6f5d52;
+    --faint: #98867a;
+    --brand: #6d3b1a;
+    --brand-d: #522b11;
+    --brand-fg: #6d3b1a;
+    --brand-t: #f4e8de;
+    --brand-t2: #e7d1bf;
+  }
+
+  :root[data-theme="ocean"] {
+    --bg: #f3f6fa;
+    --surface: #ffffff;
+    --soft: #ecf2f8;
+    --line: #dde6f0;
+    --line2: #c5d4e4;
+    --fg: #131c26;
+    --muted: #58697c;
+    --faint: #8394a6;
+    --brand: #1d5b9b;
+    --brand-d: #144375;
+    --brand-fg: #1d5b9b;
+    --brand-t: #e4eef9;
+    --brand-t2: #c9ddf3;
+  }
+
+  :root[data-theme="amber"] {
+    --bg: #f8f6f1;
+    --surface: #ffffff;
+    --soft: #f5f0e6;
+    --line: #e9e0d0;
+    --line2: #d8cab3;
+    --fg: #211b12;
+    --muted: #70624d;
+    --faint: #998a73;
+    --brand: #9a5b13;
+    --brand-d: #78450b;
+    --brand-fg: #9a5b13;
+    --brand-t: #faeed9;
+    --brand-t2: #f1dab1;
+  }
+
+  .dark {
+    --bg: #0c1310;
+    --surface: #131e19;
+    --soft: #1a2822;
+    --line: #26382f;
+    --line2: #344c40;
+    --fg: #edf4ef;
+    --muted: #a1b3a9;
+    --faint: #74887d;
+    --brand: #138254;
+    --brand-d: #0d623f;
+    --brand-fg: #4ade9a;
+    --brand-t: #143326;
+    --brand-t2: #1f4b38;
+    --good: #4ade9a;
+    --good-bg: #123325;
+    --warn: #fbbf24;
+    --warn-bg: #36280d;
+    --bad: #f87171;
+    --bad-bg: #3b1718;
+    --info: #60a5fa;
+    --info-bg: #162947;
+    --overlay: rgba(4, 9, 7, 0.72);
+    color-scheme: dark;
+  }
+
+  .dark[data-theme="coffee"] {
+    --bg: #120e0b;
+    --surface: #1b1511;
+    --soft: #251c17;
+    --line: #382b23;
+    --line2: #4b3a30;
+    --fg: #f5efe9;
+    --muted: #b8a79b;
+    --faint: #88766a;
+    --brand: #8c4d23;
+    --brand-d: #6d3b1a;
+    --brand-fg: #e5a976;
+    --brand-t: #332014;
+    --brand-t2: #4b301e;
+  }
+
+  .dark[data-theme="ocean"] {
+    --bg: #0b1118;
+    --surface: #121b25;
+    --soft: #192533;
+    --line: #25364a;
+    --line2: #334a64;
+    --fg: #ecf2f8;
+    --muted: #9eb1c6;
+    --faint: #6f8399;
+    --brand: #256eb8;
+    --brand-d: #1b538d;
+    --brand-fg: #6cb2f7;
+    --brand-t: #142a44;
+    --brand-t2: #1e3e63;
+  }
+
+  .dark[data-theme="amber"] {
+    --bg: #13100b;
+    --surface: #1c1710;
+    --soft: #262016;
+    --line: #3a3122;
+    --line2: #4d412e;
+    --fg: #f6f1e7;
+    --muted: #bcb09a;
+    --faint: #8b7e68;
+    --brand: #b56c18;
+    --brand-d: #8f530f;
+    --brand-fg: #f6ba5c;
+    --brand-t: #35250f;
+    --brand-t2: #4e3717;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--bg);
+    color: var(--fg);
+    font-size: 14px;
+    line-height: 1.45;
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-sans);
+  }
+
+  .font-mono-nums, .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.dbc-shadow {
+  box-shadow: 0 1px 2px rgba(16, 40, 28, 0.06), 0 6px 20px rgba(16, 40, 28, 0.05);
+}
+
+.dark .dbc-shadow {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.3);
+}
+
+.dbc-promo {
+  background: linear-gradient(150deg, var(--brand-d), var(--brand));
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}

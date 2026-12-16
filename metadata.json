@@ -1,0 +1,6 @@
+{
+  "name": "Daye Bensa Logistics & Documentation",
+  "description": "Shared weekly logistics operations, shipment documentation, monthly targets, stagger forecasts, and executive reviews for Daye Bensa Business PLC.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

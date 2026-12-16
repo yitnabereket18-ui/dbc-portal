@@ -1,0 +1,376 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isCompanyDomainUser() {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower().matches('^[^@]+@dayebensacoffee\\.com$');
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email is string && request.auth.token.email.lower() == 'docs@dayebensacoffee.com')
+      );
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+        exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid));
+    }
+
+    function hasValidInvite(workspaceId) {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/workspaces/$(workspaceId)/invites/$(request.auth.token.email.lower()));
+    }
+
+    function isValidAdminUser(data, adminId) {
+      return data.keys().hasAll(['uid', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == adminId &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['name', 'fiscalYear', 'onTrackThreshold', 'atRiskThreshold', 'ownerId', 'seeded', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'fiscalYear', 'onTrackThreshold', 'atRiskThreshold', 'ownerId', 'seeded', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.fiscalYear is string && data.fiscalYear.size() >= 1 && data.fiscalYear.size() <= 32 &&
+        data.onTrackThreshold is number && data.onTrackThreshold >= 50 && data.onTrackThreshold <= 100 &&
+        data.atRiskThreshold is number && data.atRiskThreshold >= 10 && data.atRiskThreshold <= data.onTrackThreshold &&
+        isValidId(data.ownerId) &&
+        data.seeded is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data, memberId) {
+      return data.keys().hasAll(['uid', 'displayName', 'teamRole', 'department', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'teamRole', 'department', 'role', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == memberId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.teamRole in [
+          'Logistics & Documentation Supervisor',
+          'Senior Logistics',
+          'Junior Logistics',
+          'Senior Documentation',
+          'Junior Documentation Officer'
+        ] &&
+        data.department in ['Supervisor', 'Logistics', 'Documentation'] &&
+        data.role in ['supervisor', 'member'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateContact(data) {
+      return data.keys().hasAll(['email', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'updatedAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInvite(data, inviteId) {
+      return data.keys().hasAll(['emailLower', 'teamMemberName', 'teamRole', 'invitedBy', 'createdAt']) &&
+        data.keys().hasOnly(['emailLower', 'teamMemberName', 'teamRole', 'invitedBy', 'createdAt']) &&
+        data.emailLower is string && data.emailLower.size() >= 3 && data.emailLower.size() <= 160 &&
+        data.emailLower == inviteId &&
+        data.teamMemberName is string && data.teamMemberName.size() >= 1 && data.teamMemberName.size() <= 80 &&
+        data.teamRole is string && data.teamRole.size() >= 1 && data.teamRole.size() <= 80 &&
+        isValidId(data.invitedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMonthlyPlan(data, monthId) {
+      return data.keys().hasAll([
+          'monthKey', 'label', 'shortLabel', 'order', 'quarter', 'half',
+          'planContainers', 'planSalesUsd', 'staggerForecasts', 'specialReview',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'monthKey', 'label', 'shortLabel', 'order', 'quarter', 'half',
+          'planContainers', 'manualActualContainers', 'planSalesUsd', 'manualActualSalesUsd',
+          'staggerForecasts', 'specialReview', 'updatedBy', 'updatedAt'
+        ]) &&
+        isValidId(data.monthKey) &&
+        data.monthKey == monthId &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 40 &&
+        data.shortLabel is string && data.shortLabel.size() >= 1 && data.shortLabel.size() <= 16 &&
+        data.order is number && data.order >= 1 && data.order <= 12 &&
+        data.quarter in ['Q1', 'Q2', 'Q3', 'Q4'] &&
+        data.half in ['H1', 'H2'] &&
+        data.planContainers is number && data.planContainers >= 0 &&
+        (!('manualActualContainers' in data) || data.manualActualContainers == null || (data.manualActualContainers is number && data.manualActualContainers >= 0)) &&
+        data.planSalesUsd is number && data.planSalesUsd >= 0 &&
+        (!('manualActualSalesUsd' in data) || data.manualActualSalesUsd == null || (data.manualActualSalesUsd is number && data.manualActualSalesUsd >= 0)) &&
+        data.staggerForecasts is map && data.staggerForecasts.size() <= 16 &&
+        data.specialReview is map && data.specialReview.size() <= 12 &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWeeklyEntry(data) {
+      return data.keys().hasAll([
+          'weekNo', 'monthKey', 'meetingDate', 'weekRange', 'order',
+          'planVsActual', 'discussions', 'challenges', 'nextWeekPlan', 'escalations',
+          'shipments', 'loadTrain', 'lastWeekClue', 'vesselsLoaded', 'vesselsPlanned',
+          'docsWaiting', 'docsToSend', 'paymentsPaid', 'paymentsWaiting', 'paymentsOverdue',
+          'costs', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'weekNo', 'monthKey', 'meetingDate', 'weekRange', 'order',
+          'time', 'chair', 'minuteTaker', 'attendees', 'absent',
+          'planVsActual', 'discussions', 'challenges', 'nextWeekPlan', 'escalations',
+          'horizonNotes', 'signOff',
+          'shipments', 'loadTrain', 'lastWeekClue', 'vesselsLoaded', 'vesselsPlanned',
+          'docsWaiting', 'blCorrectionsRaised', 'docsToSend',
+          'paymentsPaid', 'paymentsWaiting', 'paymentsOverdue', 'costs',
+          'staggerWeeklyContainers', 'staggerWeeklyDocs',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        data.weekNo is number && data.weekNo >= 1 && data.weekNo <= 53 &&
+        isValidId(data.monthKey) &&
+        data.meetingDate is string && data.meetingDate.size() >= 1 && data.meetingDate.size() <= 32 &&
+        data.weekRange is string && data.weekRange.size() >= 1 && data.weekRange.size() <= 40 &&
+        data.order is number && data.order >= 1 && data.order <= 60 &&
+        (!('time' in data) || (data.time is string && data.time.size() <= 40)) &&
+        (!('chair' in data) || (data.chair is string && data.chair.size() <= 80)) &&
+        (!('minuteTaker' in data) || (data.minuteTaker is string && data.minuteTaker.size() <= 80)) &&
+        (!('attendees' in data) || (data.attendees is string && data.attendees.size() <= 300)) &&
+        (!('absent' in data) || (data.absent is string && data.absent.size() <= 200)) &&
+        data.planVsActual is list && data.planVsActual.size() <= 20 &&
+        data.discussions is list && data.discussions.size() <= 20 &&
+        data.challenges is list && data.challenges.size() <= 20 &&
+        data.nextWeekPlan is list && data.nextWeekPlan.size() <= 20 &&
+        data.escalations is list && data.escalations.size() <= 20 &&
+        (!('horizonNotes' in data) || (data.horizonNotes is map && data.horizonNotes.size() <= 6)) &&
+        (!('signOff' in data) || (data.signOff is map && data.signOff.size() <= 6)) &&
+        data.shipments is list && data.shipments.size() <= 25 &&
+        data.loadTrain is list && data.loadTrain.size() <= 25 &&
+        data.lastWeekClue is list && data.lastWeekClue.size() <= 25 &&
+        data.vesselsLoaded is list && data.vesselsLoaded.size() <= 25 &&
+        data.vesselsPlanned is list && data.vesselsPlanned.size() <= 25 &&
+        data.docsWaiting is map && data.docsWaiting.size() <= 8 &&
+        (!('blCorrectionsRaised' in data) || data.blCorrectionsRaised == null || (data.blCorrectionsRaised is number && data.blCorrectionsRaised >= 0)) &&
+        data.docsToSend is list && data.docsToSend.size() <= 25 &&
+        data.paymentsPaid is list && data.paymentsPaid.size() <= 25 &&
+        data.paymentsWaiting is list && data.paymentsWaiting.size() <= 25 &&
+        data.paymentsOverdue is list && data.paymentsOverdue.size() <= 25 &&
+        data.costs is list && data.costs.size() <= 25 &&
+        (!('staggerWeeklyContainers' in data) || (data.staggerWeeklyContainers is map && data.staggerWeeklyContainers.size() <= 16)) &&
+        (!('staggerWeeklyDocs' in data) || (data.staggerWeeklyDocs is map && data.staggerWeeklyDocs.size() <= 16)) &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPeriodReview(data, reviewId) {
+      return data.keys().hasAll([
+          'reviewKey', 'label', 'periodRange', 'order',
+          'summary', 'highlights', 'risks', 'correctiveActions', 'supervisorSignOff',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'reviewKey', 'label', 'periodRange', 'order',
+          'summary', 'highlights', 'risks', 'correctiveActions', 'supervisorSignOff',
+          'updatedBy', 'updatedAt'
+        ]) &&
+        isValidId(data.reviewKey) &&
+        data.reviewKey == reviewId &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 60 &&
+        data.periodRange is string && data.periodRange.size() >= 1 && data.periodRange.size() <= 40 &&
+        data.order is number && data.order >= 1 && data.order <= 6 &&
+        data.summary is string && data.summary.size() <= 2000 &&
+        data.highlights is string && data.highlights.size() <= 2000 &&
+        data.risks is string && data.risks.size() <= 2000 &&
+        data.correctiveActions is string && data.correctiveActions.size() <= 2000 &&
+        data.supervisorSignOff is string && data.supervisorSignOff.size() <= 120 &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser() && (request.auth.uid == adminId || isAdmin());
+      allow list: if isAdmin() && resource.data.uid is string;
+      allow create, update: if isAdmin() && isValidId(adminId) && isValidAdminUser(incoming(), adminId) && incoming().createdAt == request.time;
+      allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && (isAdmin() || isWorkspaceMember(workspaceId) || isCompanyDomainUser() || hasValidInvite(workspaceId));
+      allow list: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isAdmin() && isValidId(workspaceId) && isValidWorkspace(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(workspaceId) && isValidWorkspace(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (isWorkspaceMember(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['onTrackThreshold', 'atRiskThreshold', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(workspaceId);
+
+      match /members/{memberId} {
+        allow get: if isValidId(workspaceId) && isValidId(memberId) && (isAdmin() || request.auth.uid == memberId || isWorkspaceMember(workspaceId));
+        allow list: if isValidId(workspaceId) && (isAdmin() || resource.data.uid == request.auth.uid || isWorkspaceMember(workspaceId));
+        allow create: if isVerifiedUser() && isValidId(workspaceId) && isValidId(memberId) &&
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+          isValidMember(incoming(), memberId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (
+              request.auth.uid == memberId &&
+              incoming().role == 'member' &&
+              (isCompanyDomainUser() || hasValidInvite(workspaceId))
+            )
+          );
+        allow update: if isVerifiedUser() && isValidId(workspaceId) && isValidId(memberId) &&
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+          isValidMember(incoming(), memberId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            isAdmin() ||
+            (request.auth.uid == memberId && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'teamRole', 'department', 'updatedAt']))
+          );
+        allow delete: if isAdmin() && isValidId(workspaceId) && isValidId(memberId);
+
+        match /private/contact {
+          allow get: if isValidId(workspaceId) && isValidId(memberId) && (isAdmin() || request.auth.uid == memberId);
+          allow list: if false;
+          allow create, update: if isVerifiedUser() && isValidId(workspaceId) && isValidId(memberId) &&
+            exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(memberId)) &&
+            isValidPrivateContact(incoming()) &&
+            incoming().updatedAt == request.time &&
+            (isAdmin() || request.auth.uid == memberId);
+          allow delete: if isAdmin() && isValidId(workspaceId) && isValidId(memberId);
+        }
+      }
+
+      match /invites/{inviteId} {
+        allow get: if isVerifiedUser() && isValidId(workspaceId) && (isAdmin() || (request.auth.token.email is string && request.auth.token.email.lower() == inviteId));
+        allow list: if isVerifiedUser() && isValidId(workspaceId) && (isAdmin() || (request.auth.token.email is string && resource.data.emailLower == request.auth.token.email.lower()));
+        allow create: if isAdmin() && isValidId(workspaceId) &&
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+          isValidInvite(incoming(), inviteId) &&
+          incoming().invitedBy == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(workspaceId);
+      }
+
+      match /months/{monthId} {
+        allow get: if isValidId(workspaceId) && isValidId(monthId) && (isAdmin() || isWorkspaceMember(workspaceId));
+        allow list: if isValidId(workspaceId) && (isAdmin() || (isWorkspaceMember(workspaceId) && resource.data.monthKey is string));
+        allow create: if isVerifiedUser() && isValidId(workspaceId) && isValidId(monthId) &&
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+          isValidMonthlyPlan(incoming(), monthId) &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          (isAdmin() || isWorkspaceMember(workspaceId));
+        allow update: if isVerifiedUser() && isValidId(workspaceId) && isValidId(monthId) &&
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+          isValidMonthlyPlan(incoming(), monthId) &&
+          incoming().monthKey == existing().monthKey &&
+          incoming().order == existing().order &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          (isAdmin() || isWorkspaceMember(workspaceId)) &&
+          (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['manualActualContainers', 'manualActualSalesUsd', 'staggerForecasts', 'specialReview', 'updatedBy', 'updatedAt'])
+          );
+        allow delete: if isAdmin() && isValidId(workspaceId) && isValidId(monthId);
+      }
+
+      match /weeks/{weekId} {
+        allow get: if isValidId(workspaceId) && isValidId(weekId) && (isAdmin() || isWorkspaceMember(workspaceId));
+        allow list: if isValidId(workspaceId) && (isAdmin() || (isWorkspaceMember(workspaceId) && resource.data.weekNo is number));
+        allow create: if isVerifiedUser() && isValidId(workspaceId) && isValidId(weekId) &&
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+          isValidWeeklyEntry(incoming()) &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          (isAdmin() || isWorkspaceMember(workspaceId));
+        allow update: if isVerifiedUser() && isValidId(workspaceId) && isValidId(weekId) &&
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+          isValidWeeklyEntry(incoming()) &&
+          incoming().weekNo == existing().weekNo &&
+          incoming().monthKey == existing().monthKey &&
+          incoming().order == existing().order &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          (isAdmin() || isWorkspaceMember(workspaceId)) &&
+          (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'time', 'chair', 'minuteTaker', 'attendees', 'absent',
+              'planVsActual', 'discussions', 'challenges', 'nextWeekPlan', 'escalations',
+              'horizonNotes', 'signOff', 'shipments', 'loadTrain', 'lastWeekClue',
+              'vesselsLoaded', 'vesselsPlanned', 'docsWaiting', 'blCorrectionsRaised', 'docsToSend',
+              'paymentsPaid', 'paymentsWaiting', 'paymentsOverdue', 'costs',
+              'staggerWeeklyContainers', 'staggerWeeklyDocs', 'updatedBy', 'updatedAt'
+            ])
+          );
+        allow delete: if isAdmin() && isValidId(workspaceId) && isValidId(weekId);
+      }
+
+      match /reviews/{reviewId} {
+        allow get: if isValidId(workspaceId) && isValidId(reviewId) && (isAdmin() || isWorkspaceMember(workspaceId));
+        allow list: if isValidId(workspaceId) && (isAdmin() || (isWorkspaceMember(workspaceId) && resource.data.reviewKey is string));
+        allow create: if isVerifiedUser() && isValidId(workspaceId) && isValidId(reviewId) &&
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+          isValidPeriodReview(incoming(), reviewId) &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          (isAdmin() || isWorkspaceMember(workspaceId));
+        allow update: if isVerifiedUser() && isValidId(workspaceId) && isValidId(reviewId) &&
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+          isValidPeriodReview(incoming(), reviewId) &&
+          incoming().reviewKey == existing().reviewKey &&
+          incoming().order == existing().order &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          (isAdmin() || isWorkspaceMember(workspaceId)) &&
+          (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['summary', 'highlights', 'risks', 'correctiveActions', 'supervisorSignOff', 'updatedBy', 'updatedAt'])
+          );
+        allow delete: if isAdmin() && isValidId(workspaceId) && isValidId(reviewId);
+      }
+    }
+  }
+}

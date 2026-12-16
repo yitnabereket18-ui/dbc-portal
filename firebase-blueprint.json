@@ -1,0 +1,214 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Registry of platform or workspace administrators.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Daye Bensa Logistics & Documentation Department workspace configuration and KPI thresholds.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "fiscalYear": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "onTrackThreshold": { "type": "number" },
+        "atRiskThreshold": { "type": "number" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "seeded": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "fiscalYear", "onTrackThreshold", "atRiskThreshold", "ownerId", "seeded", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Public team profile for an authenticated Daye Bensa team member (PII isolated to private subdoc).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "teamRole": {
+          "type": "string",
+          "enum": [
+            "Coffee Director",
+            "Logistics & Documentation Supervisor",
+            "Senior Logistics",
+            "Junior Logistics",
+            "Senior Documentation",
+            "Junior Documentation Officer"
+          ]
+        },
+        "department": { "type": "string", "enum": ["Management", "Supervisor", "Logistics", "Documentation"] },
+        "role": { "type": "string", "enum": ["supervisor", "member"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "teamRole", "department", "role", "createdAt", "updatedAt"]
+    },
+    "MemberPrivateInfo": {
+      "title": "MemberPrivateInfo",
+      "description": "Private PII contact record for a workspace member, accessible only to the member or supervisor.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "updatedAt"]
+    },
+    "WorkspaceInvite": {
+      "title": "WorkspaceInvite",
+      "description": "Email invitation granting workspace membership access to a team colleague.",
+      "type": "object",
+      "properties": {
+        "emailLower": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "teamMemberName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "teamRole": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "invitedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["emailLower", "teamMemberName", "teamRole", "invitedBy", "createdAt"]
+    },
+    "MonthlyPlan": {
+      "title": "MonthlyPlan",
+      "description": "Monthly plan, manual actuals, stagger forecast row, and monthly special review.",
+      "type": "object",
+      "properties": {
+        "monthKey": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "shortLabel": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "order": { "type": "number" },
+        "quarter": { "type": "string", "enum": ["Q1", "Q2", "Q3", "Q4"] },
+        "half": { "type": "string", "enum": ["H1", "H2"] },
+        "planContainers": { "type": "number" },
+        "manualActualContainers": { "type": "number" },
+        "planSalesUsd": { "type": "number" },
+        "manualActualSalesUsd": { "type": "number" },
+        "staggerForecasts": { "type": "object" },
+        "specialReview": { "type": "object" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["monthKey", "label", "shortLabel", "order", "quarter", "half", "planContainers", "planSalesUsd", "staggerForecasts", "specialReview", "updatedBy", "updatedAt"]
+    },
+    "WeeklyEntry": {
+      "title": "WeeklyEntry",
+      "description": "Weekly Monday meeting minute and Logistics/Documentation operational dashboard.",
+      "type": "object",
+      "properties": {
+        "weekNo": { "type": "number" },
+        "monthKey": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "meetingDate": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "weekRange": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "order": { "type": "number" },
+        "time": { "type": "string", "maxLength": 40 },
+        "chair": { "type": "string", "maxLength": 80 },
+        "minuteTaker": { "type": "string", "maxLength": 80 },
+        "attendees": { "type": "string", "maxLength": 300 },
+        "absent": { "type": "string", "maxLength": 200 },
+        "planVsActual": { "type": "array" },
+        "discussions": { "type": "array" },
+        "challenges": { "type": "array" },
+        "nextWeekPlan": { "type": "array" },
+        "escalations": { "type": "array" },
+        "horizonNotes": { "type": "object" },
+        "signOff": { "type": "object" },
+        "shipments": { "type": "array" },
+        "loadTrain": { "type": "array" },
+        "lastWeekClue": { "type": "array" },
+        "vesselsLoaded": { "type": "array" },
+        "vesselsPlanned": { "type": "array" },
+        "docsWaiting": { "type": "object" },
+        "blCorrectionsRaised": { "type": "number" },
+        "docsToSend": { "type": "array" },
+        "paymentsPaid": { "type": "array" },
+        "paymentsWaiting": { "type": "array" },
+        "paymentsOverdue": { "type": "array" },
+        "costs": { "type": "array" },
+        "staggerWeeklyContainers": { "type": "object" },
+        "staggerWeeklyDocs": { "type": "object" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["weekNo", "monthKey", "meetingDate", "weekRange", "order", "planVsActual", "discussions", "challenges", "nextWeekPlan", "escalations", "shipments", "loadTrain", "lastWeekClue", "vesselsLoaded", "vesselsPlanned", "docsWaiting", "docsToSend", "paymentsPaid", "paymentsWaiting", "paymentsOverdue", "costs", "updatedBy", "updatedAt"]
+    },
+    "PeriodReview": {
+      "title": "PeriodReview",
+      "description": "Quarter (Q1-Q4) and Half-Year (H1-H2) review record.",
+      "type": "object",
+      "properties": {
+        "reviewKey": { "type": "string", "minLength": 2, "maxLength": 16, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "periodRange": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "order": { "type": "number" },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "highlights": { "type": "string", "maxLength": 2000 },
+        "risks": { "type": "string", "maxLength": 2000 },
+        "correctiveActions": { "type": "string", "maxLength": 2000 },
+        "supervisorSignOff": { "type": "string", "maxLength": 120 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reviewKey", "label", "periodRange", "order", "summary", "highlights", "risks", "correctiveActions", "supervisorSignOff", "updatedBy", "updatedAt"]
+    },
+    "WeekComment": {
+      "title": "WeekComment",
+      "description": "Real-time team bottleneck comment or chat message linked to a specific weekly entry.",
+      "type": "object",
+      "properties": {
+        "weekId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "authorRole": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "tag": { "type": "string", "enum": ["Bottleneck", "B/L & Docs", "Bank & Pay", "Vessel", "Decision"] },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "resolved": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["weekId", "authorUid", "authorName", "authorRole", "tag", "message", "resolved", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Verified administrator UIDs."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Logistics & Documentation workspace root documents."
+    },
+    "/workspaces/{workspaceId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Active team members belonging to the workspace."
+    },
+    "/workspaces/{workspaceId}/members/{memberId}/private/contact": {
+      "schema": { "$ref": "#/entities/MemberPrivateInfo" },
+      "description": "Private email PII for each member."
+    },
+    "/workspaces/{workspaceId}/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/WorkspaceInvite" },
+      "description": "Colleague email invitations for workspace access."
+    },
+    "/workspaces/{workspaceId}/months/{monthId}": {
+      "schema": { "$ref": "#/entities/MonthlyPlan" },
+      "description": "Monthly plan, manual actuals, stagger forecasts, and special review."
+    },
+    "/workspaces/{workspaceId}/weeks/{weekId}": {
+      "schema": { "$ref": "#/entities/WeeklyEntry" },
+      "description": "Weekly meeting minute and operational dashboard entry."
+    },
+    "/workspaces/{workspaceId}/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/PeriodReview" },
+      "description": "Quarter and half-year executive reviews."
+    },
+    "/workspaces/{workspaceId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/WeekComment" },
+      "description": "Real-time team bottleneck chat comments for weekly meetings."
+    }
+  }
+}
