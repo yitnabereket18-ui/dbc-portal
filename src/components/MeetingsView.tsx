@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowLeft, CalendarDays } from 'lucide-react';
+import { ArrowLeft, CalendarDays, Check, Copy, Download } from 'lucide-react';
 import {
   CommentTopicTag,
   MonthlyPlan,
@@ -7,7 +7,8 @@ import {
   WeeklyEntry,
 } from '../types/logistics';
 import { DashboardComputation } from '../utils/calculations';
-import { parseMeetingIso, todayIso } from '../utils/portalHelpers';
+import { formatWeeklyMinutesWhatsApp, parseMeetingIso, todayIso } from '../utils/portalHelpers';
+import { exportWeeklyMinutesPdf } from '../utils/pdfExport';
 import { PageHeader } from './PortalPrimitives';
 import { StatusLabel } from './StatusText';
 import { WeeklyWorkspaceView } from './WeeklyWorkspaceView';
@@ -64,6 +65,7 @@ export const MeetingsView: React.FC<MeetingsViewProps> = ({
   const defaultMonth =
     computed.latestActiveWeek?.week.monthKey || computed.currentMonthRow.plan.monthKey || 'dec-26';
   const [selectedMonthKey, setSelectedMonthKey] = useState<string>(defaultMonth);
+  const [copiedWeekId, setCopiedWeekId] = useState<string | null>(null);
   const today = todayIso();
 
   const sortedMonths = useMemo(() => [...months].sort((a, b) => a.order - b.order), [months]);
@@ -72,6 +74,26 @@ export const MeetingsView: React.FC<MeetingsViewProps> = ({
       computed.weekSummaries.filter((ws) => ws.week.monthKey === selectedMonthKey),
     [computed.weekSummaries, selectedMonthKey]
   );
+
+  const handleQuickWhatsApp = async (ws: (typeof monthWeeks)[number]) => {
+    const text = formatWeeklyMinutesWhatsApp({
+      week: ws.week,
+      monthLabel: ws.monthLabel,
+      summary: ws,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedWeekId(ws.week.id);
+    setTimeout(() => setCopiedWeekId(null), 2000);
+  };
 
   if (editorOpen) {
     return (
@@ -113,7 +135,7 @@ export const MeetingsView: React.FC<MeetingsViewProps> = ({
         icon={<CalendarDays className="w-3.5 h-3.5" />}
         eyebrow="Monday meetings"
         title="Meetings"
-        subtitle="One minute per Monday. Open a week to fill it in or discuss bottlenecks with the team."
+        subtitle="One minute per Monday. Open a week to fill it in, export PDF minutes, or copy for WhatsApp."
       />
 
       {/* Month Chip Tabs */}
@@ -154,46 +176,79 @@ export const MeetingsView: React.FC<MeetingsViewProps> = ({
           ).length;
 
           return (
-            <button
+            <div
               key={w.id}
-              type="button"
-              onClick={() => {
-                onSelectWeek(w.id);
-                onSetEditorOpen(true);
-              }}
-              className="text-left flex flex-col gap-2.5 p-4 bg-[var(--surface)] border border-[var(--line)] rounded-[14px] dbc-shadow hover:border-[var(--brand)] transition-colors cursor-pointer"
+              className="flex flex-col justify-between gap-2.5 p-4 bg-[var(--surface)] border border-[var(--line)] rounded-[14px] dbc-shadow hover:border-[var(--brand)] transition-colors"
             >
-              <div>
-                <b className="block text-base font-extrabold text-[var(--fg)]">Week {w.weekNo}</b>
-                <small className="block text-xs text-[var(--muted)]">Reviews {w.weekRange}</small>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                <StatusLabel status={w.meetingDate} tone="neutral" />
-                {hasMinute ? (
-                  <StatusLabel status="Minute taken" tone="good" />
-                ) : isFuture ? (
-                  <StatusLabel status="Upcoming" tone="info" />
-                ) : (
-                  <StatusLabel status="Not started" tone="warn" />
-                )}
-                {weekCommentsCount > 0 && (
-                  <StatusLabel status={`${weekCommentsCount} chat`} tone="info" />
-                )}
-              </div>
-
-              <small className="text-xs text-[var(--muted)] font-mono-nums">
-                {ws.containersLoaded
-                  ? `${ws.containersLoaded} containers loaded · pace ${ws.planPace.toFixed(1)} a week`
-                  : `Pace ${ws.planPace.toFixed(1)} containers a week`}
-              </small>
-
-              {ws.status && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectWeek(w.id);
+                  onSetEditorOpen(true);
+                }}
+                className="text-left flex flex-col gap-2.5 cursor-pointer"
+              >
                 <div>
-                  <StatusLabel status={ws.status} />
+                  <b className="block text-base font-extrabold text-[var(--fg)]">Week {w.weekNo}</b>
+                  <small className="block text-xs text-[var(--muted)]">Reviews {w.weekRange}</small>
                 </div>
-              )}
-            </button>
+
+                <div className="flex flex-wrap gap-1.5">
+                  <StatusLabel status={w.meetingDate} tone="neutral" />
+                  {hasMinute ? (
+                    <StatusLabel status="Minute taken" tone="good" />
+                  ) : isFuture ? (
+                    <StatusLabel status="Upcoming" tone="info" />
+                  ) : (
+                    <StatusLabel status="Not started" tone="warn" />
+                  )}
+                  {weekCommentsCount > 0 && (
+                    <StatusLabel status={`${weekCommentsCount} chat`} tone="info" />
+                  )}
+                </div>
+
+                <small className="text-xs text-[var(--muted)] font-mono-nums">
+                  {ws.containersLoaded
+                    ? `${ws.containersLoaded} containers loaded · pace ${ws.planPace.toFixed(1)} a week`
+                    : `Pace ${ws.planPace.toFixed(1)} containers a week`}
+                </small>
+
+                {ws.status && (
+                  <div>
+                    <StatusLabel status={ws.status} />
+                  </div>
+                )}
+              </button>
+
+              <div className="pt-2.5 border-t border-[var(--line)] flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportWeeklyMinutesPdf({
+                      week: w,
+                      monthLabel: ws.monthLabel,
+                      summary: ws,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--line2)] bg-[var(--bg)] text-[11px] font-bold text-[var(--fg)] hover:bg-[var(--soft)]"
+                >
+                  <Download className="w-3 h-3 text-[var(--brand-fg)]" />
+                  Minutes PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleQuickWhatsApp(ws)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--line2)] bg-[var(--bg)] text-[11px] font-bold text-[var(--fg)] hover:bg-[var(--soft)]"
+                >
+                  {copiedWeekId === w.id ? (
+                    <Check className="w-3 h-3 text-[var(--good)]" />
+                  ) : (
+                    <Copy className="w-3 h-3 text-[var(--brand-fg)]" />
+                  )}
+                  {copiedWeekId === w.id ? 'Copied' : 'WhatsApp'}
+                </button>
+              </div>
+            </div>
           );
         })}
       </div>

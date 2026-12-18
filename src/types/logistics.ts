@@ -113,6 +113,13 @@ export interface EscalationRow {
 
 export type ShipmentStage = 'clue' | 'loaded' | 'vessel' | 'sent' | 'paid';
 
+export interface ShipmentMilestoneDates {
+  est?: string;
+  actual?: string;
+}
+
+export type ShipmentMilestonesMap = Partial<Record<ShipmentStage, ShipmentMilestoneDates>>;
+
 export interface ShipmentRow {
   contractNo: string;
   buyer: string;
@@ -123,6 +130,7 @@ export interface ShipmentRow {
   stageDate?: string;
   vesselPlan?: string;
   owner?: string;
+  milestones?: ShipmentMilestonesMap;
 }
 
 export interface LoadTrainRow {

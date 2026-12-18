@@ -1,6 +1,11 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { PeriodReview, WorkspaceConfig } from '../types/logistics';
+import {
+  ComputedWeekSummary,
+  PeriodReview,
+  WeeklyEntry,
+  WorkspaceConfig,
+} from '../types/logistics';
 import {
   DashboardComputation,
   formatMoneyFull,
@@ -364,4 +369,239 @@ export function exportExecutiveReviewsPdf(params: {
   const dateStr = new Date().toISOString().slice(0, 10);
   const fileSuffix = focusReviewKey ? focusReviewKey.toLowerCase() : 'all-reviews';
   doc.save(`daye-bensa-${fileSuffix}-executive-report-${dateStr}.pdf`);
+}
+
+export function exportWeeklyMinutesPdf(params: {
+  week: WeeklyEntry;
+  monthLabel: string;
+  summary: ComputedWeekSummary;
+  workspaceName?: string;
+}): void {
+  const { week, monthLabel, summary, workspaceName } = params;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' }) as LastAutoTableDoc;
+
+  const docCode = `DBC/LOG/MM/WK-W${String(week.weekNo).padStart(2, '0')}`;
+  let y = addHeaderBanner(
+    doc,
+    `Monday Meeting Minutes — Week ${week.weekNo} (${week.weekRange})`,
+    `${workspaceName || 'Daye Bensa Business PLC'} · ${monthLabel} · ${week.meetingDate} · ${docCode}`
+  );
+
+  // Meeting Attendance & Pace Summary
+  autoTable(doc, {
+    startY: y,
+    margin: { left: 14, right: 14 },
+    styles: { fontSize: 8, cellPadding: 2.2, textColor: [31, 26, 23] },
+    columnStyles: {
+      0: { cellWidth: 34, fontStyle: 'bold', fillColor: [243, 239, 234] },
+      2: { cellWidth: 34, fontStyle: 'bold', fillColor: [243, 239, 234] },
+    },
+    body: [
+      ['Meeting Date', week.meetingDate || '—', 'Time', week.time || '09:00 – 10:00'],
+      ['Chair', week.chair || 'Emnet Girma', 'Minute Taker', week.minuteTaker || '—'],
+      ['Attendees', week.attendees || '—', 'Absent', week.absent || 'None'],
+      [
+        'Containers Loaded',
+        `${summary.containersLoaded ?? 0} / ${summary.planPace.toFixed(1)} pace (${
+          summary.pctOfPace !== null ? `${Math.round(summary.pctOfPace)}%` : '—'
+        })`,
+        'Weekly Status',
+        summary.status || 'IN PROGRESS',
+      ],
+      [
+        'Docs Waiting / Sent',
+        `${summary.docsWaitingCount ?? 0} waiting · ${summary.docsSentCount ?? 0} sent · B/L Corr: ${
+          summary.blCorrections ?? 0
+        }`,
+        'Payments (USD)',
+        `Paid ${formatMoneyFull(summary.paidTotal)} · Waiting ${formatMoneyFull(
+          summary.waitingTotal
+        )} · Overdue ${formatMoneyFull(summary.overdueTotal)}`,
+      ],
+    ],
+  });
+
+  y = (doc.lastAutoTable?.finalY ?? y + 32) + 7;
+
+  // Shipments & Vessel Status
+  const activeShips = week.shipments.filter((s) => s.contractNo.trim());
+  if (activeShips.length > 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(13, 74, 46);
+    doc.text('A. Shipments & Containers', 14, y);
+    autoTable(doc, {
+      startY: y + 2.5,
+      margin: { left: 14, right: 14 },
+      styles: { fontSize: 7.5, cellPadding: 2, textColor: [31, 26, 23] },
+      headStyles: { fillColor: [13, 74, 46], textColor: [255, 255, 255], fontStyle: 'bold' },
+      head: [['Contract No.', 'Buyer', 'Cert No.', 'Containers', 'Stage', 'Officer', 'Remark']],
+      body: activeShips.map((s) => [
+        s.contractNo,
+        s.buyer || '—',
+        s.certNo || '—',
+        s.containers !== null ? String(s.containers) : '—',
+        s.stage || 'loaded',
+        s.owner || '—',
+        s.remark || '—',
+      ]),
+    });
+    y = (doc.lastAutoTable?.finalY ?? y + 20) + 7;
+  }
+
+  // Documentation Operations (E & F)
+  const docWaitingRows: string[][] = [
+    ['ICO / Annex / Quality', week.docsWaiting.icoAnnexQuality.filter(Boolean).join(', ') || 'None'],
+    ['Original B/L', week.docsWaiting.originalBl.filter(Boolean).join(', ') || 'None'],
+    ['B/L Correction (Rule of 3)', week.docsWaiting.blCorrection.filter(Boolean).join(', ') || 'None'],
+    ['Draft B/L', week.docsWaiting.draftBl.filter(Boolean).join(', ') || 'None'],
+  ];
+  if (y > 235) {
+    doc.addPage();
+    y = 18;
+  }
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(13, 74, 46);
+  doc.text('D–F. Documentation Queue (Bontu · George)', 14, y);
+  autoTable(doc, {
+    startY: y + 2.5,
+    margin: { left: 14, right: 14 },
+    styles: { fontSize: 7.5, cellPadding: 2, textColor: [31, 26, 23] },
+    columnStyles: { 0: { cellWidth: 48, fontStyle: 'bold', fillColor: [243, 239, 234] } },
+    body: docWaitingRows,
+  });
+  y = (doc.lastAutoTable?.finalY ?? y + 20) + 7;
+
+  // Discussions
+  const discussions = week.discussions.filter((d) => d.point.trim() || d.decision.trim());
+  if (discussions.length > 0) {
+    if (y > 235) {
+      doc.addPage();
+      y = 18;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(13, 74, 46);
+    doc.text('Key Discussions & Decisions', 14, y);
+    autoTable(doc, {
+      startY: y + 2.5,
+      margin: { left: 14, right: 14 },
+      styles: { fontSize: 7.5, cellPadding: 2, textColor: [31, 26, 23] },
+      headStyles: { fillColor: [243, 239, 234], textColor: [59, 35, 20], fontStyle: 'bold' },
+      head: [['Agenda / Topic', 'Decision', 'Owner', 'Due']],
+      body: discussions.map((d) => [d.point || '—', d.decision || '—', d.owner || '—', d.due || '—']),
+    });
+    y = (doc.lastAutoTable?.finalY ?? y + 20) + 7;
+  }
+
+  // Challenges & Bottlenecks
+  const challenges = week.challenges.filter((c) => c.challenge.trim());
+  if (challenges.length > 0) {
+    if (y > 235) {
+      doc.addPage();
+      y = 18;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(13, 74, 46);
+    doc.text('Challenges & Corrective Actions', 14, y);
+    autoTable(doc, {
+      startY: y + 2.5,
+      margin: { left: 14, right: 14 },
+      styles: { fontSize: 7.5, cellPadding: 2, textColor: [31, 26, 23] },
+      headStyles: { fillColor: [243, 239, 234], textColor: [59, 35, 20], fontStyle: 'bold' },
+      head: [['Challenge', 'Code', 'Action', 'Owner', 'Due', 'Status']],
+      body: challenges.map((c) => [
+        c.challenge,
+        c.code || '—',
+        c.action || '—',
+        c.owner || '—',
+        c.due || '—',
+        c.status || 'Open',
+      ]),
+    });
+    y = (doc.lastAutoTable?.finalY ?? y + 20) + 7;
+  }
+
+  // Escalations & Next Week Plan
+  const escalations = week.escalations.filter((e) => e.decision.trim());
+  const nextPlan = week.nextWeekPlan.filter((p) => p.activity.trim());
+  if (escalations.length > 0 || nextPlan.length > 0) {
+    if (y > 230) {
+      doc.addPage();
+      y = 18;
+    }
+    if (escalations.length > 0) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(154, 98, 18);
+      doc.text('Management Escalations (Director Decision Needed)', 14, y);
+      autoTable(doc, {
+        startY: y + 2.5,
+        margin: { left: 14, right: 14 },
+        styles: { fontSize: 7.5, cellPadding: 2, textColor: [31, 26, 23] },
+        headStyles: { fillColor: [253, 242, 226], textColor: [154, 98, 18], fontStyle: 'bold' },
+        head: [['Decision Required', 'Owner', 'Needed By']],
+        body: escalations.map((e) => [e.decision, e.owner || 'Management', e.neededBy || 'Immediate']),
+      });
+      y = (doc.lastAutoTable?.finalY ?? y + 18) + 7;
+    }
+    if (nextPlan.length > 0) {
+      if (y > 235) {
+        doc.addPage();
+        y = 18;
+      }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(13, 74, 46);
+      doc.text('Next Week Action Plan', 14, y);
+      autoTable(doc, {
+        startY: y + 2.5,
+        margin: { left: 14, right: 14 },
+        styles: { fontSize: 7.5, cellPadding: 2, textColor: [31, 26, 23] },
+        headStyles: { fillColor: [13, 74, 46], textColor: [255, 255, 255], fontStyle: 'bold' },
+        head: [['Activity', 'Target Date', 'Support Needed', 'Owner', 'Risk']],
+        body: nextPlan.map((p) => [
+          p.activity,
+          p.targetDate || '—',
+          p.supportNeeded || '—',
+          p.owner || '—',
+          p.risk || '—',
+        ]),
+      });
+      y = (doc.lastAutoTable?.finalY ?? y + 18) + 7;
+    }
+  }
+
+  // Sign-off footer
+  if (y > 255) {
+    doc.addPage();
+    y = 18;
+  }
+  autoTable(doc, {
+    startY: y,
+    margin: { left: 14, right: 14 },
+    styles: { fontSize: 8, cellPadding: 2.2, textColor: [31, 26, 23] },
+    columnStyles: {
+      0: { cellWidth: 32, fontStyle: 'bold', fillColor: [243, 239, 234] },
+      2: { cellWidth: 32, fontStyle: 'bold', fillColor: [243, 239, 234] },
+    },
+    body: [
+      [
+        'Prepared By',
+        week.signOff.preparedBy || 'Emnet Girma',
+        'Reviewed By',
+        week.signOff.reviewedBy || 'Kirubel (Coffee Director)',
+      ],
+      ['Next Meeting', week.signOff.nextMeeting || 'Next Monday 09:00', 'Document Code', docCode],
+    ],
+  });
+
+  const safeDate = (week.meetingDate || todayIsoSafe()).replace(/[^A-Za-z0-9-]+/g, '-');
+  doc.save(`daye-bensa-wk${week.weekNo}-minutes-${safeDate}.pdf`);
+}
+
+function todayIsoSafe(): string {
+  return new Date().toISOString().slice(0, 10);
 }

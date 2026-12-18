@@ -1,5 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, FileText, MessageSquare, Plus, Save, Trash2 } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Download,
+  FileText,
+  MessageSquare,
+  Plus,
+  Save,
+  Trash2,
+} from 'lucide-react';
 import {
   ChallengeCode,
   CommentTopicTag,
@@ -12,6 +21,8 @@ import {
   formatMoneyFull,
   weekHasAnyData,
 } from '../utils/calculations';
+import { formatWeeklyMinutesWhatsApp } from '../utils/portalHelpers';
+import { exportWeeklyMinutesPdf } from '../utils/pdfExport';
 import { TEAM_ROSTER } from '../data/initialWorkbook';
 import { StatusLabel } from './StatusText';
 import { WeekChatSidebar } from './WeekChatSidebar';
@@ -77,6 +88,7 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
   const [isDirty, setIsDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
+  const [waCopied, setWaCopied] = useState(false);
 
   const openChatCount = useMemo(
     () => comments.filter((c) => c.weekId === draftWeek.id && !c.resolved).length,
@@ -135,6 +147,24 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
       const normalized: WeeklyEntry = {
         ...draftWeek,
         attendees: draftWeek.attendees.slice(0, 300),
+        docsWaiting: {
+          icoAnnexQuality: draftWeek.docsWaiting.icoAnnexQuality
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 25),
+          originalBl: draftWeek.docsWaiting.originalBl
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 25),
+          blCorrection: draftWeek.docsWaiting.blCorrection
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 25),
+          draftBl: draftWeek.docsWaiting.draftBl
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 25),
+        },
         signOff: {
           ...draftWeek.signOff,
           preparedBy: draftWeek.signOff.preparedBy || activeOfficerName,
@@ -145,6 +175,37 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
       setSavedNotice(`Saved Wk ${draftWeek.weekNo}`);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleExportMinutesPdf = () => {
+    exportWeeklyMinutesPdf({
+      week: draftWeek,
+      monthLabel: currentMonthSource.label,
+      summary: liveSummary,
+    });
+  };
+
+  const handleCopyWhatsApp = async () => {
+    const text = formatWeeklyMinutesWhatsApp({
+      week: draftWeek,
+      monthLabel: currentMonthSource.label,
+      summary: liveSummary,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      setWaCopied(true);
+      setTimeout(() => setWaCopied(false), 2200);
+    } catch {
+      // Fallback via temporary textarea if clipboard permission is restricted
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      setWaCopied(true);
+      setTimeout(() => setWaCopied(false), 2200);
     }
   };
 
@@ -299,6 +360,28 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
               {savedNotice}
             </span>
           )}
+          <button
+            type="button"
+            onClick={handleCopyWhatsApp}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-xs font-semibold text-[var(--fg)] hover:bg-[var(--soft)] whitespace-nowrap shrink-0 transition-colors"
+            title="Copy formatted Monday meeting summary for WhatsApp"
+          >
+            {waCopied ? (
+              <Check className="w-3.5 h-3.5 text-[var(--good)]" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 text-[var(--brand-fg)]" />
+            )}
+            {waCopied ? 'Copied!' : 'Copy WhatsApp'}
+          </button>
+          <button
+            type="button"
+            onClick={handleExportMinutesPdf}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] text-xs font-semibold text-[var(--fg)] hover:bg-[var(--soft)] whitespace-nowrap shrink-0 transition-colors"
+            title="Download formatted Monday meeting minutes PDF"
+          >
+            <Download className="w-3.5 h-3.5 text-[var(--brand-fg)]" />
+            Minutes PDF
+          </button>
           <button
             type="button"
             onClick={() => setChatOpen((v) => !v)}
@@ -1553,8 +1636,8 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
               </div>
             </div>
 
-            {/* E. Docs Waiting On (comma-separated per bucket for speed & clean layout) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-[var(--line)]">
+            {/* E. Docs Waiting On (Add button + individual contract inputs matching D1/D2) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-3 border-t border-[var(--line)]">
               {(
                 [
                   ['icoAnnexQuality', 'ICO / Annex / Quality'],
@@ -1562,30 +1645,79 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
                   ['blCorrection', 'B/L Correction'],
                   ['draftBl', 'Draft B/L'],
                 ] as const
-              ).map(([field, label]) => (
-                <label key={field} className="block space-y-1">
-                  <span className="text-xs font-semibold text-[var(--fg)]">
-                    {label} ({draftWeek.docsWaiting[field].filter(Boolean).length})
-                  </span>
-                  <textarea
-                    rows={3}
-                    value={draftWeek.docsWaiting[field].join(', ')}
-                    onChange={(e) => {
-                      const list = e.target.value
-                        .split(',')
-                        .map((s) => s.trim())
-                        .filter(Boolean)
-                        .slice(0, 25);
-                      updateWeekDraft((w) => ({
-                        ...w,
-                        docsWaiting: { ...w.docsWaiting, [field]: list },
-                      }));
-                    }}
-                    placeholder="Comma-separated contracts"
-                    className="w-full px-2.5 py-2 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
-                  />
-                </label>
-              ))}
+              ).map(([field, label]) => {
+                const items = draftWeek.docsWaiting[field];
+                const nonEmptyCount = items.filter((s) => s.trim() !== '').length;
+                return (
+                  <div key={field} className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[var(--fg)]">
+                        {label} ({nonEmptyCount})
+                      </span>
+                      <button
+                        type="button"
+                        disabled={items.length >= 25}
+                        onClick={() =>
+                          updateWeekDraft((w) => ({
+                            ...w,
+                            docsWaiting: {
+                              ...w.docsWaiting,
+                              [field]: [...w.docsWaiting[field], ''],
+                            },
+                          }))
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--soft)] border border-[var(--line)] text-xs font-medium text-[var(--fg)] hover:border-[var(--brand)] disabled:opacity-40"
+                      >
+                        <Plus className="w-3 h-3" /> Add
+                      </button>
+                    </div>
+                    {items.length === 0 ? (
+                      <div className="px-2.5 py-2 rounded-lg border border-dashed border-[var(--line)] text-[11px] text-[var(--faint)]">
+                        Click + Add to enter contract no.
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {items.map((contractVal, idx) => (
+                          <div key={idx} className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={contractVal}
+                              onChange={(e) =>
+                                updateWeekDraft((w) => {
+                                  const next = [...w.docsWaiting[field]];
+                                  next[idx] = e.target.value;
+                                  return {
+                                    ...w,
+                                    docsWaiting: { ...w.docsWaiting, [field]: next },
+                                  };
+                                })
+                              }
+                              placeholder="Contract no."
+                              className="w-full px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md mono"
+                            />
+                            <button
+                              type="button"
+                              aria-label={`Remove ${label} contract`}
+                              onClick={() =>
+                                updateWeekDraft((w) => ({
+                                  ...w,
+                                  docsWaiting: {
+                                    ...w.docsWaiting,
+                                    [field]: w.docsWaiting[field].filter((_, i) => i !== idx),
+                                  },
+                                }))
+                              }
+                              className="p-1 text-[var(--faint)] hover:text-[var(--bad)] shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
 
             {/* F. Docs To Be Sent */}

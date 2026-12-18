@@ -2,9 +2,11 @@ import { DIRECTOR_PROFILE, TEAM_ROSTER } from '../data/initialWorkbook';
 import { getAllowedProfileForEmail } from '../firebase';
 import {
   ChallengeCode,
+  ComputedWeekSummary,
   DocsWaitingGroup,
   LocalDocMeta,
   RosterOfficer,
+  ShipmentMilestonesMap,
   ShipmentStage,
   WeeklyEntry,
 } from '../types/logistics';
@@ -162,6 +164,7 @@ export interface UnifiedShipmentItem {
   uid: string;
   weekId: string;
   weekNo: number;
+  meetingDate: string;
   source: 'shipments' | 'clue';
   index: number;
   contractNo: string;
@@ -173,6 +176,7 @@ export interface UnifiedShipmentItem {
   vesselPlan: string;
   owner: string;
   remark: string;
+  milestones: ShipmentMilestonesMap;
 }
 
 export function extractShipments(weeks: WeeklyEntry[]): UnifiedShipmentItem[] {
@@ -208,6 +212,7 @@ export function extractShipments(weeks: WeeklyEntry[]): UnifiedShipmentItem[] {
         uid: `${w.id}:shipments:${index}`,
         weekId: w.id,
         weekNo: w.weekNo,
+        meetingDate: w.meetingDate,
         source: 'shipments',
         index,
         contractNo: s.contractNo,
@@ -219,6 +224,7 @@ export function extractShipments(weeks: WeeklyEntry[]): UnifiedShipmentItem[] {
         vesselPlan: s.vesselPlan || '',
         owner: s.owner || 'Rhobot',
         remark: s.remark || '',
+        milestones: s.milestones || {},
       });
     });
   }
@@ -232,6 +238,7 @@ export function extractShipments(weeks: WeeklyEntry[]): UnifiedShipmentItem[] {
         uid: `${w.id}:clue:${index}`,
         weekId: w.id,
         weekNo: w.weekNo,
+        meetingDate: w.meetingDate,
         source: 'clue',
         index,
         contractNo: c.contractNo,
@@ -243,6 +250,7 @@ export function extractShipments(weeks: WeeklyEntry[]): UnifiedShipmentItem[] {
         vesselPlan: '',
         owner: c.owner || 'Chaltu',
         remark: c.remark || '',
+        milestones: {},
       });
     });
   }
@@ -637,4 +645,108 @@ export function exportShipmentsCsv(shipments: UnifiedShipmentItem[]): void {
   a.download = `dbc-shipments-${todayIso()}.csv`;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+export function formatWeeklyMinutesWhatsApp(params: {
+  week: WeeklyEntry;
+  monthLabel: string;
+  summary: ComputedWeekSummary;
+}): string {
+  const { week, monthLabel, summary } = params;
+  const lines: string[] = [];
+
+  lines.push(`*DAYE BENSA BUSINESS PLC — MONDAY LOGISTICS & DOCS BRIEF*`);
+  lines.push(`*Week ${week.weekNo}* (${week.weekRange}) · ${monthLabel}`);
+  lines.push(`Meeting: ${week.meetingDate}${week.time ? ` @ ${week.time}` : ''}`);
+  if (week.chair || week.attendees) {
+    lines.push(`Chair: ${week.chair || 'Emnet Girma'} | Present: ${week.attendees || 'Team'}`);
+  }
+  lines.push('');
+
+  lines.push(`*1. WEEKLY NUMBERS*`);
+  lines.push(
+    `• Containers Loaded: *${summary.containersLoaded ?? 0}* / ${summary.planPace.toFixed(1)} pace (${
+      summary.pctOfPace !== null ? `${Math.round(summary.pctOfPace)}%` : '—'
+    }${summary.status ? ` · ${summary.status}` : ''})`
+  );
+  lines.push(
+    `• Docs Waiting: ${summary.docsWaitingCount ?? 0} | Docs Sent: ${summary.docsSentCount ?? 0} | B/L Corrections: ${
+      summary.blCorrections ?? 0
+    } (Rule of 3)`
+  );
+  lines.push(
+    `• Payments: Paid ${formatCompactUsd(summary.paidTotal ?? 0)} | Waiting ${formatCompactUsd(
+      summary.waitingTotal ?? 0
+    )} | Overdue ${formatCompactUsd(summary.overdueTotal ?? 0)}`
+  );
+
+  const activeShips = week.shipments.filter((s) => s.contractNo.trim());
+  if (activeShips.length > 0) {
+    lines.push('');
+    lines.push(`*2. SHIPMENTS LOGGED (${activeShips.length})*`);
+    activeShips.slice(0, 12).forEach((s) => {
+      lines.push(
+        `• ${s.contractNo}${s.buyer ? ` (${s.buyer})` : ''} — ${s.containers ?? 0} cont [${
+          s.stage || 'loaded'
+        }]`
+      );
+    });
+  }
+
+  const waitingBuckets: Array<[string, string[]]> = [
+    ['ICO/Annex/Quality', week.docsWaiting.icoAnnexQuality.filter(Boolean)],
+    ['Original B/L', week.docsWaiting.originalBl.filter(Boolean)],
+    ['B/L Correction', week.docsWaiting.blCorrection.filter(Boolean)],
+    ['Draft B/L', week.docsWaiting.draftBl.filter(Boolean)],
+  ].filter(([, arr]) => arr.length > 0) as Array<[string, string[]]>;
+
+  if (waitingBuckets.length > 0) {
+    lines.push('');
+    lines.push(`*3. DOCS WAITING (BONTU · GEORGE)*`);
+    waitingBuckets.forEach(([label, arr]) => {
+      lines.push(`• ${label} (${arr.length}): ${arr.join(', ')}`);
+    });
+  }
+
+  const openChallenges = week.challenges.filter((c) => c.challenge.trim() && c.status !== 'Closed');
+  if (openChallenges.length > 0) {
+    lines.push('');
+    lines.push(`*4. CHALLENGES & ACTIONS (${openChallenges.length})*`);
+    openChallenges.slice(0, 8).forEach((c) => {
+      lines.push(
+        `• ${c.challenge}${c.action ? ` -> ${c.action}` : ''} [${c.owner || 'Team'}${
+          c.due ? ` · due ${c.due}` : ''
+        }]`
+      );
+    });
+  }
+
+  const escalations = week.escalations.filter((e) => e.decision.trim());
+  if (escalations.length > 0) {
+    lines.push('');
+    lines.push(`*5. ESCALATIONS TO KIRUBEL / MANAGEMENT*`);
+    escalations.forEach((e) => {
+      lines.push(`• ${e.decision}${e.neededBy ? ` (Needed by: ${e.neededBy})` : ''}`);
+    });
+  }
+
+  const nextPlan = week.nextWeekPlan.filter((p) => p.activity.trim());
+  if (nextPlan.length > 0) {
+    lines.push('');
+    lines.push(`*6. NEXT WEEK PRIORITIES*`);
+    nextPlan.slice(0, 8).forEach((p) => {
+      lines.push(`• ${p.activity} [${p.owner || 'Team'}${p.targetDate ? ` · ${p.targetDate}` : ''}]`);
+    });
+  }
+
+  if (week.signOff.nextMeeting || week.signOff.preparedBy) {
+    lines.push('');
+    lines.push(
+      `Prepared by: ${week.signOff.preparedBy || 'Emnet Girma'} | Next Meeting: ${
+        week.signOff.nextMeeting || 'Next Monday 09:00'
+      }`
+    );
+  }
+
+  return lines.join('\n');
 }

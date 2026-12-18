@@ -1,6 +1,13 @@
 import ExcelJS from 'exceljs';
-import { ShipmentStage } from '../types/logistics';
 import {
+  ActivityLogItem,
+  MonthlyPlan,
+  ShipmentRow,
+  ShipmentStage,
+  WeeklyEntry,
+} from '../types/logistics';
+import {
+  extractShipments,
   formatShortDate,
   isIsoDate,
   SHIPMENT_STAGES,
@@ -397,4 +404,525 @@ export async function exportShipmentsExcel({
   anchor.download = `dbc-shipments-${activeFilter}-${today}.xlsx`;
   anchor.click();
   URL.revokeObjectURL(url);
+}
+
+export async function exportFullHistoryReportExcel(params: {
+  weeks: WeeklyEntry[];
+  activity: ActivityLogItem[];
+  preparedBy?: string;
+}): Promise<void> {
+  const { weeks, activity, preparedBy } = params;
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = preparedBy || 'Daye Bensa Business PLC';
+  workbook.created = new Date();
+
+  const today = todayIso();
+  const shipments = extractShipments(weeks).sort((a, b) => a.weekNo - b.weekNo);
+  const sortedWeeks = [...weeks].sort((a, b) => a.order - b.order);
+
+  // Sheet 1: Shipment History
+  const shipSheet = workbook.addWorksheet('Shipment History', {
+    views: [{ state: 'frozen', ySplit: 4 }],
+    pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+  });
+
+  shipSheet.mergeCells('A1:K1');
+  const shTitle = shipSheet.getCell('A1');
+  shTitle.value = 'DAYE BENSA BUSINESS PLC — COMPLETE SHIPMENT HISTORY REPORT';
+  shTitle.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  shTitle.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0E6B45' } };
+  shTitle.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  shipSheet.getRow(1).height = 28;
+
+  shipSheet.mergeCells('A2:K2');
+  const shMeta = shipSheet.getCell('A2');
+  shMeta.value = `Prepared By: ${preparedBy || 'Logistics Team'}   |   Total Shipments Logged: ${
+    shipments.length
+  }   |   Activity Events: ${activity.length}   |   Exported: ${today}`;
+  shMeta.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF0A5236' } };
+  shMeta.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F3EE' } };
+  shMeta.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  shipSheet.getRow(2).height = 20;
+  shipSheet.getRow(3).height = 8;
+
+  const shHeaders = [
+    'Week',
+    'Meeting Date',
+    'Contract No.',
+    'Buyer',
+    'Cert No.',
+    'Containers',
+    'Current Stage',
+    'Stage Date',
+    'Vessel Planned',
+    'Handled By',
+    'Milestones & Notes',
+  ];
+  const shHeaderRow = shipSheet.getRow(4);
+  shHeaderRow.height = 24;
+  shHeaders.forEach((h, idx) => {
+    const cell = shHeaderRow.getCell(idx + 1);
+    cell.value = h;
+    cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0A5236' } };
+    cell.alignment = { vertical: 'middle', horizontal: idx === 5 ? 'right' : 'left' };
+  });
+
+  shipSheet.autoFilter = {
+    from: { row: 4, column: 1 },
+    to: { row: 4, column: shHeaders.length },
+  };
+
+  shipments.forEach((s, i) => {
+    const row = shipSheet.getRow(5 + i);
+    const milestoneNotes = SHIPMENT_STAGES.map((st) => {
+      const m = s.milestones?.[st.key];
+      if (!m?.est && !m?.actual) return '';
+      return `${st.label}: Est ${m?.est || '—'} / Act ${m?.actual || '—'}`;
+    })
+      .filter(Boolean)
+      .join(' | ');
+    const combinedNote = [s.remark, milestoneNotes].filter(Boolean).join(' — ');
+    const vals = [
+      `Wk ${s.weekNo}`,
+      s.meetingDate || '—',
+      s.contractNo,
+      s.buyer || '—',
+      s.certNo || '—',
+      s.containers ?? '',
+      STAGE_STYLE[s.stage]?.label || s.stage,
+      s.stageDate || '—',
+      s.vesselPlan || '—',
+      s.owner || '—',
+      combinedNote || '—',
+    ];
+    vals.forEach((v, colIdx) => {
+      const cell = row.getCell(colIdx + 1);
+      cell.value = v;
+      cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF15201A' } };
+      if (colIdx === 5 && typeof v === 'number') cell.numFmt = '#,##0.##';
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: colIdx === 5 ? 'right' : 'left',
+        wrapText: colIdx === 10,
+      };
+      cell.border = {
+        bottom: { style: 'thin', color: { argb: 'FFE4EAE6' } },
+      };
+    });
+    row.height = 20;
+  });
+
+  [10, 16, 16, 20, 13, 12, 14, 14, 14, 16, 42].forEach((w, i) => {
+    shipSheet.getColumn(i + 1).width = w;
+  });
+
+  // Sheet 2: Activity Log
+  const actSheet = workbook.addWorksheet('Activity Log', {
+    views: [{ state: 'frozen', ySplit: 4 }],
+  });
+  actSheet.mergeCells('A1:D1');
+  const aTitle = actSheet.getCell('A1');
+  aTitle.value = 'DAYE BENSA BUSINESS PLC — COMPLETE TEAM ACTIVITY LOG';
+  aTitle.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  aTitle.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0E6B45' } };
+  aTitle.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  actSheet.getRow(1).height = 28;
+
+  actSheet.mergeCells('A2:D2');
+  const aMeta = actSheet.getCell('A2');
+  aMeta.value = `Logged Actions: ${activity.length}   |   Exported: ${today}`;
+  aMeta.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF0A5236' } };
+  aMeta.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F3EE' } };
+  actSheet.getRow(2).height = 20;
+  actSheet.getRow(3).height = 8;
+
+  const aHeaders = ['Date', 'Time', 'Officer / Team Member', 'Activity Description'];
+  const aHeaderRow = actSheet.getRow(4);
+  aHeaderRow.height = 24;
+  aHeaders.forEach((h, idx) => {
+    const cell = aHeaderRow.getCell(idx + 1);
+    cell.value = h;
+    cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0A5236' } };
+  });
+
+  activity.forEach((item, idx) => {
+    const dt = new Date(item.at);
+    const row = actSheet.getRow(5 + idx);
+    row.getCell(1).value = Number.isNaN(dt.getTime()) ? '—' : dt.toISOString().slice(0, 10);
+    row.getCell(2).value = Number.isNaN(dt.getTime())
+      ? '—'
+      : dt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    row.getCell(3).value = item.who || '—';
+    row.getCell(4).value = item.text || '—';
+    for (let c = 1; c <= 4; c++) {
+      row.getCell(c).font = { name: 'Calibri', size: 10, color: { argb: 'FF15201A' } };
+      row.getCell(c).border = { bottom: { style: 'thin', color: { argb: 'FFE4EAE6' } } };
+    }
+    row.height = 20;
+  });
+
+  [14, 10, 22, 58].forEach((w, i) => {
+    actSheet.getColumn(i + 1).width = w;
+  });
+
+  // Sheet 3: Weekly History Summary
+  const wkSheet = workbook.addWorksheet('Weekly Summary', {
+    views: [{ state: 'frozen', ySplit: 4 }],
+  });
+  wkSheet.mergeCells('A1:G1');
+  const wTitle = wkSheet.getCell('A1');
+  wTitle.value = 'DAYE BENSA BUSINESS PLC — WEEK-BY-WEEK LOGISTICS SNAPSHOT';
+  wTitle.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  wTitle.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0E6B45' } };
+  wkSheet.getRow(1).height = 28;
+  wkSheet.getRow(3).height = 8;
+
+  const wHeaders = [
+    'Week',
+    'Range',
+    'Meeting Date',
+    'Shipments',
+    'Containers',
+    'B/L Corrections',
+    'Open Challenges',
+  ];
+  const wHeaderRow = wkSheet.getRow(4);
+  wHeaderRow.height = 24;
+  wHeaders.forEach((h, idx) => {
+    const cell = wHeaderRow.getCell(idx + 1);
+    cell.value = h;
+    cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0A5236' } };
+  });
+
+  sortedWeeks.forEach((wk, idx) => {
+    const row = wkSheet.getRow(5 + idx);
+    const contTotal = wk.shipments.reduce((acc, s) => acc + (s.containers || 0), 0);
+    const openCh = wk.challenges.filter((c) => c.challenge.trim() && c.status !== 'Closed').length;
+    [
+      `Wk ${wk.weekNo}`,
+      wk.weekRange,
+      wk.meetingDate,
+      wk.shipments.length,
+      contTotal,
+      wk.blCorrectionsRaised ?? wk.docsWaiting.blCorrection.length,
+      openCh,
+    ].forEach((val, colIdx) => {
+      const cell = row.getCell(colIdx + 1);
+      cell.value = val;
+      cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF15201A' } };
+      cell.border = { bottom: { style: 'thin', color: { argb: 'FFE4EAE6' } } };
+    });
+    row.height = 20;
+  });
+  [10, 18, 16, 12, 14, 16, 16].forEach((w, i) => {
+    wkSheet.getColumn(i + 1).width = w;
+  });
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `dbc-full-activity-history-${today}.xlsx`;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
+export function exportFullHistoryCsv(params: {
+  weeks: WeeklyEntry[];
+  activity: ActivityLogItem[];
+}): void {
+  const { weeks, activity } = params;
+  const today = todayIso();
+  const q = (v: string | number | null | undefined) =>
+    `"${String(v ?? '').replace(/"/g, '""')}"`;
+
+  const shipments = extractShipments(weeks).sort((a, b) => a.weekNo - b.weekNo);
+  const lines: string[] = [
+    ['Section', 'Week / Date', 'Contract / Officer', 'Buyer / Details', 'Cert No.', 'Containers', 'Stage', 'Stage Date', 'Vessel Plan', 'Note'].map(q).join(','),
+  ];
+
+  shipments.forEach((s) => {
+    lines.push(
+      [
+        'Shipment',
+        `Wk ${s.weekNo} (${s.meetingDate})`,
+        s.contractNo,
+        s.buyer,
+        s.certNo,
+        s.containers ?? '',
+        STAGE_STYLE[s.stage]?.label || s.stage,
+        s.stageDate,
+        s.vesselPlan,
+        `${s.owner}${s.remark ? ` — ${s.remark}` : ''}`,
+      ]
+        .map(q)
+        .join(',')
+    );
+  });
+
+  activity.forEach((a) => {
+    const dt = new Date(a.at);
+    const stamp = Number.isNaN(dt.getTime()) ? '' : dt.toISOString().replace('T', ' ').slice(0, 16);
+    lines.push(
+      ['Activity', stamp, a.who, a.text, '', '', '', '', '', ''].map(q).join(',')
+    );
+  });
+
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `dbc-full-activity-history-${today}.csv`;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
+function splitCsvLine(line: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+function cellText(val: ExcelJS.CellValue): string {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+    return String(val).trim();
+  }
+  if (val instanceof Date) {
+    return val.toISOString().slice(0, 10);
+  }
+  if (typeof val === 'object') {
+    if ('result' in val && val.result !== undefined) return String(val.result).trim();
+    if ('text' in val && typeof val.text === 'string') return val.text.trim();
+    if ('richText' in val && Array.isArray(val.richText)) {
+      return val.richText.map((r) => r.text).join('').trim();
+    }
+  }
+  return '';
+}
+
+async function readSpreadsheetRows(file: File): Promise<string[][]> {
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.csv') || file.type.includes('csv')) {
+    const text = await file.text();
+    return text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map(splitCsvLine);
+  }
+  const buffer = await file.arrayBuffer();
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(buffer);
+  const sheet = workbook.worksheets[0];
+  if (!sheet) return [];
+  const rows: string[][] = [];
+  sheet.eachRow((row) => {
+    const vals: string[] = [];
+    const maxCol = Math.max(row.cellCount, 12);
+    for (let c = 1; c <= maxCol; c++) {
+      vals.push(cellText(row.getCell(c).value));
+    }
+    if (vals.some((v) => v !== '')) {
+      rows.push(vals);
+    }
+  });
+  return rows;
+}
+
+function normalizeStageInput(raw: string, containers: number | null): ShipmentStage {
+  const s = raw.trim().toLowerCase();
+  if (s.includes('paid') || s.includes('close')) return 'paid';
+  if (s.includes('sent') || s.includes('bank')) return 'sent';
+  if (s.includes('vessel') || s.includes('ship')) return 'vessel';
+  if (s.includes('load') || s.includes('train')) return 'loaded';
+  if (s.includes('clue') || s.includes('upcom') || s.includes('wait')) return 'clue';
+  return (containers ?? 0) > 0 ? 'loaded' : 'clue';
+}
+
+function parseFlexibleNumber(raw: string): number | null {
+  const cleaned = raw.replace(/[$,\s]/g, '');
+  if (!cleaned) return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+export interface ImportedShipmentCandidate {
+  row: ShipmentRow;
+}
+
+export async function parseShipmentsFromExcelFile(file: File): Promise<{
+  items: ImportedShipmentCandidate[];
+  warnings: string[];
+}> {
+  const rows = await readSpreadsheetRows(file);
+  const warnings: string[] = [];
+  if (rows.length < 2) {
+    return { items: [], warnings: ['The uploaded file appears empty or has no data rows.'] };
+  }
+
+  let headerIdx = rows.findIndex((r) => {
+    const joined = r.join(' ').toLowerCase();
+    return joined.includes('contract') || (joined.includes('buyer') && joined.includes('container'));
+  });
+  if (headerIdx < 0) headerIdx = 0;
+
+  const headers = rows[headerIdx].map((h) => h.toLowerCase());
+  const colIdx = (needles: string[]) =>
+    headers.findIndex((h) => needles.some((n) => h.includes(n)));
+
+  const cContract = colIdx(['contract', 'shipment']);
+  const cBuyer = colIdx(['buyer', 'client', 'customer']);
+  const cCert = colIdx(['cert', 'ico']);
+  const cCont = colIdx(['container', 'qty', 'fcl']);
+  const cStage = colIdx(['stage', 'status']);
+  const cDate = colIdx(['stage date', 'date']);
+  const cVessel = colIdx(['vessel']);
+  const cOwner = colIdx(['handled', 'owner', 'officer', 'who']);
+  const cNote = colIdx(['note', 'remark']);
+
+  if (cContract < 0) {
+    warnings.push('Could not find a "Contract" header column; using first column as contract no.');
+  }
+
+  const items: ImportedShipmentCandidate[] = [];
+  for (let i = headerIdx + 1; i < rows.length; i++) {
+    const r = rows[i];
+    const contractVal = (cContract >= 0 ? r[cContract] : r[0]) || '';
+    const trimmedContract = contractVal.trim();
+    if (!trimmedContract || /^total\b/i.test(trimmedContract)) continue;
+
+    const containers = cCont >= 0 ? parseFlexibleNumber(r[cCont] || '') : null;
+    const stageRaw = cStage >= 0 ? r[cStage] || '' : '';
+    const stage = normalizeStageInput(stageRaw, containers);
+    const stageDate = cDate >= 0 && isIsoDate(r[cDate]) ? r[cDate] : todayIso();
+    const vesselPlan = cVessel >= 0 && isIsoDate(r[cVessel]) ? r[cVessel] : '';
+
+    items.push({
+      row: {
+        contractNo: trimmedContract.slice(0, 120),
+        buyer: (cBuyer >= 0 ? r[cBuyer] : r[1] || '').slice(0, 120),
+        certNo: (cCert >= 0 ? r[cCert] : '').slice(0, 80),
+        containers,
+        stage,
+        stageDate,
+        vesselPlan,
+        owner: (cOwner >= 0 && r[cOwner] ? r[cOwner] : 'Rhobot').slice(0, 80),
+        remark: (cNote >= 0 ? r[cNote] : '').slice(0, 300),
+      },
+    });
+  }
+
+  return { items, warnings };
+}
+
+export interface ImportedMonthlyActualCandidate {
+  monthKey: string;
+  monthLabel: string;
+  actualContainers: number | null;
+  actualSalesUsd: number | null;
+}
+
+export async function parseMonthlyActualsFromExcelFile(
+  file: File,
+  months: MonthlyPlan[]
+): Promise<{
+  matched: ImportedMonthlyActualCandidate[];
+  unmatched: string[];
+}> {
+  const rows = await readSpreadsheetRows(file);
+  if (rows.length < 2) return { matched: [], unmatched: [] };
+
+  let headerIdx = rows.findIndex((r) => {
+    const joined = r.join(' ').toLowerCase();
+    return joined.includes('month') && (joined.includes('actual') || joined.includes('container') || joined.includes('value') || joined.includes('sales'));
+  });
+  if (headerIdx < 0) headerIdx = 0;
+
+  const headers = rows[headerIdx].map((h) => h.toLowerCase());
+  const cMonth = headers.findIndex((h) => h.includes('month'));
+  let cActCont = headers.findIndex(
+    (h) => h.includes('actual') && (h.includes('cont') || h.includes('fcl') || !h.includes('value') && !h.includes('usd') && !h.includes('sales') && !h.includes('%'))
+  );
+  if (cActCont < 0) {
+    cActCont = headers.findIndex((h) => h.includes('container') && !h.includes('plan'));
+  }
+  const cActSales = headers.findIndex(
+    (h) =>
+      (h.includes('actual') && (h.includes('value') || h.includes('usd') || h.includes('sales'))) ||
+      h.includes('sales actual')
+  );
+
+  const monthLookup = (raw: string): MonthlyPlan | undefined => {
+    const norm = raw.trim().toLowerCase();
+    if (!norm || norm.startsWith('total')) return undefined;
+    return months.find((m) => {
+      const sl = m.shortLabel.toLowerCase();
+      const lbl = m.label.toLowerCase();
+      const monPrefix = sl.slice(0, 3);
+      return (
+        m.monthKey.toLowerCase() === norm ||
+        sl === norm ||
+        lbl === norm ||
+        norm === monPrefix ||
+        norm.startsWith(`${monPrefix} `) ||
+        norm.startsWith(`${monPrefix}-`) ||
+        (monPrefix === 'apr' && norm === 'april') ||
+        (monPrefix === 'jul' && norm === 'july') ||
+        (monPrefix === 'jun' && norm === 'june')
+      );
+    });
+  };
+
+  const matched: ImportedMonthlyActualCandidate[] = [];
+  const unmatched: string[] = [];
+
+  for (let i = headerIdx + 1; i < rows.length; i++) {
+    const r = rows[i];
+    const mName = (cMonth >= 0 ? r[cMonth] : r[0]) || '';
+    if (!mName.trim() || /^total/i.test(mName.trim())) continue;
+
+    const foundMonth = monthLookup(mName);
+    if (!foundMonth) {
+      unmatched.push(mName.trim());
+      continue;
+    }
+
+    const actualContainers = cActCont >= 0 ? parseFlexibleNumber(r[cActCont] || '') : null;
+    const actualSalesUsd = cActSales >= 0 ? parseFlexibleNumber(r[cActSales] || '') : null;
+    if (actualContainers === null && actualSalesUsd === null) continue;
+
+    matched.push({
+      monthKey: foundMonth.monthKey,
+      monthLabel: foundMonth.label,
+      actualContainers,
+      actualSalesUsd,
+    });
+  }
+
+  return { matched, unmatched };
 }

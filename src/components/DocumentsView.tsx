@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -6,8 +6,11 @@ import {
   FileText,
   Pencil,
   Plus,
+  Save,
+  Ship,
+  Trash2,
 } from 'lucide-react';
-import { LocalDocMeta, WeeklyEntry } from '../types/logistics';
+import { LocalDocMeta, ShipmentStage, WeeklyEntry } from '../types/logistics';
 import {
   ACTION_OWNERS,
   dayDiffIso,
@@ -17,10 +20,13 @@ import {
   docMetaKey,
   DocTypeLabel,
   extractDocTasks,
+  extractShipments,
+  findOfficer,
   formatShortDate,
   isIsoDate,
   todayIso,
   UnifiedDocTask,
+  UnifiedShipmentItem,
 } from '../utils/portalHelpers';
 import { ModalDialog, OfficerAvatar, PageHeader, StatTile } from './PortalPrimitives';
 import { StatusLabel } from './StatusText';
@@ -37,6 +43,7 @@ interface DocumentsViewProps {
 }
 
 type DocFilter = 'waiting' | DocTypeLabel | 'done';
+type DocStageFilter = 'all' | 'vessel' | 'sent' | 'paid';
 
 export const DocumentsView: React.FC<DocumentsViewProps> = ({
   weeks,
@@ -49,9 +56,69 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   onCloseExternalModal,
 }) => {
   const [filter, setFilter] = useState<DocFilter>('waiting');
+  const [stageFilter, setStageFilter] = useState<DocStageFilter>('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<UnifiedDocTask | null>(null);
   const [formErr, setFormErr] = useState('');
+
+  // Week selector & draft state for Documentation Team Operations (Bontu · George)
+  const sortedWeeks = useMemo(() => [...weeks].sort((a, b) => a.order - b.order), [weeks]);
+  const [opsWeekId, setOpsWeekId] = useState<string>(() => defaultActiveWeekId(weeks));
+  const opsSourceWeek = useMemo(
+    () => sortedWeeks.find((w) => w.id === opsWeekId) || sortedWeeks[0],
+    [sortedWeeks, opsWeekId]
+  );
+  const [opsDraft, setOpsDraft] = useState<WeeklyEntry>(opsSourceWeek);
+  const [opsDirty, setOpsDirty] = useState(false);
+  const [opsSaving, setOpsSaving] = useState(false);
+  const [opsSavedMsg, setOpsSavedMsg] = useState('');
+
+  useEffect(() => {
+    if (opsSourceWeek) {
+      setOpsDraft(structuredClone(opsSourceWeek));
+      setOpsDirty(false);
+    }
+  }, [opsSourceWeek]);
+
+  const updateOpsDraft = (updater: (w: WeeklyEntry) => WeeklyEntry) => {
+    setOpsDraft((prev) => updater(prev));
+    setOpsDirty(true);
+    setOpsSavedMsg('');
+  };
+
+  const handleSaveOpsWeek = async () => {
+    if (!opsDraft) return;
+    setOpsSaving(true);
+    try {
+      const cleaned: WeeklyEntry = {
+        ...opsDraft,
+        docsWaiting: {
+          icoAnnexQuality: opsDraft.docsWaiting.icoAnnexQuality
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 25),
+          originalBl: opsDraft.docsWaiting.originalBl
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 25),
+          blCorrection: opsDraft.docsWaiting.blCorrection
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 25),
+          draftBl: opsDraft.docsWaiting.draftBl
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 25),
+        },
+      };
+      await onSaveWeek(cleaned);
+      setOpsDirty(false);
+      setOpsSavedMsg(`Saved Wk ${cleaned.weekNo}`);
+      onLogActivity(`${activeOfficerName} saved Documentation Ops for Wk ${cleaned.weekNo}`);
+    } finally {
+      setOpsSaving(false);
+    }
+  };
 
   const [form, setForm] = useState<{
     contract: string;
@@ -70,6 +137,51 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   const allDocs = useMemo(() => extractDocTasks(weeks, docMeta), [weeks, docMeta]);
   const waitingDocs = useMemo(() => allDocs.filter((d) => d.status === 'waiting'), [allDocs]);
   const doneDocs = useMemo(() => allDocs.filter((d) => d.status === 'done'), [allDocs]);
+
+  // Documentation Shipment Status rows (On vessel, Docs sent, Paid — moved from ShipmentsView)
+  const allShipments = useMemo(() => extractShipments(weeks), [weeks]);
+  const docPipelineShipments = useMemo(
+    () =>
+      allShipments.filter((s) => s.stage === 'vessel' || s.stage === 'sent' || s.stage === 'paid'),
+    [allShipments]
+  );
+  const filteredPipelineShipments = useMemo(() => {
+    if (stageFilter === 'all') return docPipelineShipments;
+    return docPipelineShipments.filter((s) => s.stage === stageFilter);
+  }, [docPipelineShipments, stageFilter]);
+
+  const countDocStage = (st: Extract<ShipmentStage, 'vessel' | 'sent' | 'paid'>) =>
+    allShipments.filter((s) => s.stage === st).length;
+
+  const handleAdvanceDocShipment = async (item: UnifiedShipmentItem) => {
+    const nextStage: ShipmentStage | null =
+      item.stage === 'vessel' ? 'sent' : item.stage === 'sent' ? 'paid' : null;
+    if (!nextStage) return;
+    const wk = weeks.find((w) => w.id === item.weekId);
+    if (!wk || item.source !== 'shipments') return;
+    const nextShipments = [...wk.shipments];
+    const row = nextShipments[item.index];
+    if (!row) return;
+    const todayDate = todayIso();
+    nextShipments[item.index] = {
+      ...row,
+      stage: nextStage,
+      stageDate: todayDate,
+      milestones: {
+        ...(row.milestones || {}),
+        [nextStage]: {
+          ...(row.milestones?.[nextStage] || {}),
+          actual: todayDate,
+        },
+      },
+    };
+    await onSaveWeek({ ...wk, shipments: nextShipments });
+    onLogActivity(
+      `${activeOfficerName} marked ${item.contractNo} as "${
+        nextStage === 'sent' ? 'Docs sent' : 'Paid'
+      }"`
+    );
+  };
 
   const countType = (t: DocTypeLabel) => waitingDocs.filter((d) => d.type === t).length;
   const blCorrCount = countType('B/L correction');
@@ -150,9 +262,8 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
     if (!wk) return;
 
     const groupKey = DOC_TYPE_TO_GROUP[form.type];
-    let updatedWeek: WeeklyEntry = structuredClone(wk);
+    const updatedWeek: WeeklyEntry = structuredClone(wk);
 
-    // If editing an existing item, remove old entry first if group or source changed
     if (editing) {
       if (editing.source === 'waiting' && editing.groupKey) {
         updatedWeek.docsWaiting[editing.groupKey] = updatedWeek.docsWaiting[
@@ -280,12 +391,12 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       <PageHeader
         icon={<FileText className="w-3.5 h-3.5" />}
-        eyebrow="Documents"
+        eyebrow="Documentation team"
         title="Documents"
-        subtitle="Everything Documentation is waiting for, and what is ready to go to the bank."
+        subtitle="Vessel status, pending B/L & ICO certificates, bank dispatches, and weekly documentation operations."
         actions={
           <button
             type="button"
@@ -298,57 +409,192 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
         }
       />
 
-      {/* 6 Filter Tiles */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-        <StatTile
-          icon={<FileText className="w-4 h-4" />}
-          value={waitingDocs.length}
-          label="All waiting"
-          sub="Open document tasks"
-          active={filter === 'waiting'}
-          onClick={() => setFilter('waiting')}
-        />
-        <StatTile
-          icon={<FileText className="w-4 h-4" />}
-          value={countType('Original B/L')}
-          label="Original B/L"
-          sub="Waiting on the line"
-          active={filter === 'Original B/L'}
-          onClick={() => setFilter('Original B/L')}
-        />
-        <StatTile
-          icon={<Pencil className="w-4 h-4" />}
-          tone={blCorrCount > 3 ? 'warn' : 'brand'}
-          value={blCorrCount}
-          label="B/L corrections"
-          sub="Keep to 3 or fewer"
-          active={filter === 'B/L correction'}
-          onClick={() => setFilter('B/L correction')}
-        />
-        <StatTile
-          icon={<FileText className="w-4 h-4" />}
-          value={countType('Draft B/L')}
-          label="Draft B/L"
-          sub="To check"
-          active={filter === 'Draft B/L'}
-          onClick={() => setFilter('Draft B/L')}
-        />
-        <StatTile
-          icon={<FileText className="w-4 h-4" />}
-          value={countType('ICO / Annex / Quality')}
-          label="ICO / Annex / Quality"
-          sub="To prepare"
-          active={filter === 'ICO / Annex / Quality'}
-          onClick={() => setFilter('ICO / Annex / Quality')}
-        />
-        <StatTile
-          icon={<CheckCircle2 className="w-4 h-4" />}
-          value={doneDocs.length}
-          label="Done"
-          sub="Finished"
-          active={filter === 'done'}
-          onClick={() => setFilter('done')}
-        />
+      {/* Documentation Shipment Status Cards (On vessel, Docs sent, Paid) */}
+      <div className="space-y-2.5">
+        <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--faint)] px-0.5">
+          Documentation Shipment Status
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <StatTile
+            icon={<Ship className="w-4 h-4" />}
+            value={countDocStage('vessel')}
+            label="On vessel"
+            sub="Waiting for documents"
+            active={stageFilter === 'vessel'}
+            onClick={() => setStageFilter((prev) => (prev === 'vessel' ? 'all' : 'vessel'))}
+          />
+          <StatTile
+            icon={<FileText className="w-4 h-4" />}
+            value={countDocStage('sent')}
+            label="Docs sent"
+            sub="With the bank"
+            active={stageFilter === 'sent'}
+            onClick={() => setStageFilter((prev) => (prev === 'sent' ? 'all' : 'sent'))}
+          />
+          <StatTile
+            icon={<CheckCircle2 className="w-4 h-4" />}
+            value={countDocStage('paid')}
+            label="Paid"
+            sub="Closed"
+            active={stageFilter === 'paid'}
+            onClick={() => setStageFilter((prev) => (prev === 'paid' ? 'all' : 'paid'))}
+          />
+        </div>
+
+        {/* Documentation Pipeline Shipments Table */}
+        <div className="bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-3 dbc-shadow">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2 border-b border-[var(--line)]">
+            <span className="text-xs font-extrabold text-[var(--fg)]">
+              Shipments in Documentation ({filteredPipelineShipments.length})
+            </span>
+            {stageFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setStageFilter('all')}
+                className="text-xs font-bold text-[var(--brand-fg)] hover:underline"
+              >
+                Show all ({docPipelineShipments.length})
+              </button>
+            )}
+          </div>
+          {filteredPipelineShipments.length === 0 ? (
+            <div className="py-5 text-center text-xs text-[var(--muted)]">
+              No shipments currently in this documentation stage.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[620px] text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-[var(--line)] text-[10.5px] font-bold uppercase tracking-[0.08em] text-[var(--faint)]">
+                    <th className="text-left px-3 py-2">Contract</th>
+                    <th className="text-left px-3 py-2">Buyer</th>
+                    <th className="text-right px-3 py-2">Cont.</th>
+                    <th className="text-left px-3 py-2">Status</th>
+                    <th className="text-left px-3 py-2">Owner</th>
+                    <th className="text-right px-3 py-2">Next Step</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--line)]">
+                  {filteredPipelineShipments.map((s) => (
+                    <tr key={s.uid} className="hover:bg-[var(--soft)]">
+                      <td className="px-3 py-2.5 mono font-semibold text-[var(--fg)]">
+                        {s.contractNo}
+                      </td>
+                      <td className="px-3 py-2.5 text-[var(--muted)]">{s.buyer || '—'}</td>
+                      <td className="px-3 py-2.5 text-right font-mono-nums font-bold">
+                        {s.containers ?? '—'}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <StatusLabel
+                          status={
+                            s.stage === 'vessel'
+                              ? 'On vessel'
+                              : s.stage === 'sent'
+                              ? 'Docs sent'
+                              : 'Paid'
+                          }
+                          tone={s.stage === 'paid' ? 'good' : s.stage === 'sent' ? 'info' : 'warn'}
+                        />
+                        {s.stageDate && (
+                          <span className="ml-2 text-[11px] text-[var(--muted)]">
+                            {formatShortDate(s.stageDate)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span className="inline-flex items-center gap-1.5">
+                          <OfficerAvatar name={s.owner} />
+                          <span>{findOfficer(s.owner)?.name || s.owner}</span>
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        {s.stage === 'vessel' && (
+                          <button
+                            type="button"
+                            onClick={() => handleAdvanceDocShipment(s)}
+                            className="px-2.5 py-1 rounded-lg bg-[var(--brand-t)] border border-[var(--brand-t2)] text-[var(--brand-fg)] text-xs font-bold hover:bg-[var(--brand-t2)]"
+                          >
+                            Mark docs sent
+                          </button>
+                        )}
+                        {s.stage === 'sent' && (
+                          <button
+                            type="button"
+                            onClick={() => handleAdvanceDocShipment(s)}
+                            className="px-2.5 py-1 rounded-lg bg-[var(--brand-t)] border border-[var(--brand-t2)] text-[var(--brand-fg)] text-xs font-bold hover:bg-[var(--brand-t2)]"
+                          >
+                            Mark paid
+                          </button>
+                        )}
+                        {s.stage === 'paid' && (
+                          <span className="text-[11px] font-bold text-[var(--good)]">Closed</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Pending Document Filter Tiles */}
+      <div className="space-y-2.5">
+        <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--faint)] px-0.5">
+          Pending Document Queue
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          <StatTile
+            icon={<FileText className="w-4 h-4" />}
+            value={waitingDocs.length}
+            label="All waiting"
+            sub="Open document tasks"
+            active={filter === 'waiting'}
+            onClick={() => setFilter('waiting')}
+          />
+          <StatTile
+            icon={<FileText className="w-4 h-4" />}
+            value={countType('Original B/L')}
+            label="Original B/L"
+            sub="Waiting on the line"
+            active={filter === 'Original B/L'}
+            onClick={() => setFilter('Original B/L')}
+          />
+          <StatTile
+            icon={<Pencil className="w-4 h-4" />}
+            tone={blCorrCount > 3 ? 'warn' : 'brand'}
+            value={blCorrCount}
+            label="B/L corrections"
+            sub="Keep to 3 or fewer"
+            active={filter === 'B/L correction'}
+            onClick={() => setFilter('B/L correction')}
+          />
+          <StatTile
+            icon={<FileText className="w-4 h-4" />}
+            value={countType('Draft B/L')}
+            label="Draft B/L"
+            sub="To check"
+            active={filter === 'Draft B/L'}
+            onClick={() => setFilter('Draft B/L')}
+          />
+          <StatTile
+            icon={<FileText className="w-4 h-4" />}
+            value={countType('ICO / Annex / Quality')}
+            label="ICO / Annex / Quality"
+            sub="To prepare"
+            active={filter === 'ICO / Annex / Quality'}
+            onClick={() => setFilter('ICO / Annex / Quality')}
+          />
+          <StatTile
+            icon={<CheckCircle2 className="w-4 h-4" />}
+            value={doneDocs.length}
+            label="Done"
+            sub="Finished"
+            active={filter === 'done'}
+            onClick={() => setFilter('done')}
+          />
+        </div>
       </div>
 
       {/* Rule of 3 Alert Banner */}
@@ -369,7 +615,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
         </div>
       )}
 
-      {/* Table */}
+      {/* Waiting Docs Table */}
       <div className="bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-2 dbc-shadow">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[660px] border-collapse">
@@ -490,6 +736,401 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
           </table>
         </div>
       </div>
+
+      {/* Documentation Team Operations (Bontu · George) — D · E · F Panel */}
+      {opsDraft && (
+        <div className="bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-5 space-y-4 dbc-shadow">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] pb-3">
+            <div>
+              <h3 className="text-sm font-extrabold text-[var(--fg)]">
+                Documentation Team Operations (Bontu · George)
+              </h3>
+              <p className="text-xs text-[var(--muted)]">
+                D. Vessel Status · E. Docs Waiting · F. Docs To Be Sent
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <select
+                aria-label="Select week for Documentation Team Operations"
+                value={opsWeekId}
+                onChange={(e) => setOpsWeekId(e.target.value)}
+                className="px-2.5 py-1.5 text-xs font-semibold bg-[var(--bg)] border border-[var(--line2)] rounded-lg text-[var(--fg)]"
+              >
+                {sortedWeeks.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    Wk {w.weekNo} · {w.meetingDate}
+                  </option>
+                ))}
+              </select>
+              <label className="flex items-center gap-1.5 text-xs">
+                <span className="text-[var(--muted)]">B/L Corrections Raised (Rule of 3):</span>
+                <input
+                  type="number"
+                  value={opsDraft.blCorrectionsRaised ?? ''}
+                  onChange={(e) =>
+                    updateOpsDraft((w) => ({
+                      ...w,
+                      blCorrectionsRaised: e.target.value === '' ? null : Number(e.target.value),
+                    }))
+                  }
+                  placeholder="0"
+                  className="w-16 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md font-mono-nums"
+                />
+              </label>
+              <button
+                type="button"
+                disabled={opsSaving}
+                onClick={handleSaveOpsWeek}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                  opsDirty
+                    ? 'bg-[var(--brand)] text-white hover:bg-[var(--brand-d)]'
+                    : 'bg-[var(--soft)] text-[var(--fg)] border border-[var(--line)]'
+                }`}
+              >
+                <Save className="w-3.5 h-3.5" />
+                {opsSaving ? 'Saving...' : opsDirty ? 'Save Week Ops' : 'Saved'}
+              </button>
+              {opsSavedMsg && (
+                <span className="text-xs font-bold text-[var(--good)]">{opsSavedMsg}</span>
+              )}
+            </div>
+          </div>
+
+          {/* D1 & D2 Vessels */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[var(--fg)]">D1. Vessel Loaded</span>
+                <button
+                  type="button"
+                  disabled={opsDraft.vesselsLoaded.length >= 25}
+                  onClick={() =>
+                    updateOpsDraft((w) => ({
+                      ...w,
+                      vesselsLoaded: [
+                        ...w.vesselsLoaded,
+                        { contract: '', dateLoaded: '', remark: '' },
+                      ],
+                    }))
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--soft)] border border-[var(--line)] text-xs font-medium text-[var(--fg)]"
+                >
+                  <Plus className="w-3 h-3" /> Add
+                </button>
+              </div>
+              {opsDraft.vesselsLoaded.map((row, idx) => (
+                <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                  <input
+                    type="text"
+                    value={row.contract}
+                    onChange={(e) =>
+                      updateOpsDraft((w) => {
+                        const next = [...w.vesselsLoaded];
+                        next[idx] = { ...next[idx], contract: e.target.value };
+                        return { ...w, vesselsLoaded: next };
+                      })
+                    }
+                    placeholder="Contract"
+                    className="col-span-5 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md"
+                  />
+                  <input
+                    type="text"
+                    value={row.dateLoaded}
+                    onChange={(e) =>
+                      updateOpsDraft((w) => {
+                        const next = [...w.vesselsLoaded];
+                        next[idx] = { ...next[idx], dateLoaded: e.target.value };
+                        return { ...w, vesselsLoaded: next };
+                      })
+                    }
+                    placeholder="Date loaded"
+                    className="col-span-3 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md"
+                  />
+                  <input
+                    type="text"
+                    value={row.remark}
+                    onChange={(e) =>
+                      updateOpsDraft((w) => {
+                        const next = [...w.vesselsLoaded];
+                        next[idx] = { ...next[idx], remark: e.target.value };
+                        return { ...w, vesselsLoaded: next };
+                      })
+                    }
+                    placeholder="Remark"
+                    className="col-span-3 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateOpsDraft((w) => ({
+                        ...w,
+                        vesselsLoaded: w.vesselsLoaded.filter((_, i) => i !== idx),
+                      }))
+                    }
+                    className="col-span-1 p-1 text-[var(--faint)] hover:text-[var(--bad)]"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[var(--fg)]">D2. Vessel Planned</span>
+                <button
+                  type="button"
+                  disabled={opsDraft.vesselsPlanned.length >= 25}
+                  onClick={() =>
+                    updateOpsDraft((w) => ({
+                      ...w,
+                      vesselsPlanned: [
+                        ...w.vesselsPlanned,
+                        { shipment: '', plannedDate: '', remark: '' },
+                      ],
+                    }))
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--soft)] border border-[var(--line)] text-xs font-medium text-[var(--fg)]"
+                >
+                  <Plus className="w-3 h-3" /> Add
+                </button>
+              </div>
+              {opsDraft.vesselsPlanned.map((row, idx) => (
+                <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                  <input
+                    type="text"
+                    value={row.shipment}
+                    onChange={(e) =>
+                      updateOpsDraft((w) => {
+                        const next = [...w.vesselsPlanned];
+                        next[idx] = { ...next[idx], shipment: e.target.value };
+                        return { ...w, vesselsPlanned: next };
+                      })
+                    }
+                    placeholder="Shipment"
+                    className="col-span-5 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md"
+                  />
+                  <input
+                    type="text"
+                    value={row.plannedDate}
+                    onChange={(e) =>
+                      updateOpsDraft((w) => {
+                        const next = [...w.vesselsPlanned];
+                        next[idx] = { ...next[idx], plannedDate: e.target.value };
+                        return { ...w, vesselsPlanned: next };
+                      })
+                    }
+                    placeholder="Planned date"
+                    className="col-span-3 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md"
+                  />
+                  <input
+                    type="text"
+                    value={row.remark}
+                    onChange={(e) =>
+                      updateOpsDraft((w) => {
+                        const next = [...w.vesselsPlanned];
+                        next[idx] = { ...next[idx], remark: e.target.value };
+                        return { ...w, vesselsPlanned: next };
+                      })
+                    }
+                    placeholder="Remark"
+                    className="col-span-3 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateOpsDraft((w) => ({
+                        ...w,
+                        vesselsPlanned: w.vesselsPlanned.filter((_, i) => i !== idx),
+                      }))
+                    }
+                    className="col-span-1 p-1 text-[var(--faint)] hover:text-[var(--bad)]"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* E. Docs Waiting (Individual contract inputs with + Add button) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-3 border-t border-[var(--line)]">
+            {(
+              [
+                ['icoAnnexQuality', 'ICO / Annex / Quality'],
+                ['originalBl', 'Original B/L'],
+                ['blCorrection', 'B/L Correction'],
+                ['draftBl', 'Draft B/L'],
+              ] as const
+            ).map(([field, label]) => {
+              const items = opsDraft.docsWaiting[field];
+              const nonEmptyCount = items.filter((s) => s.trim() !== '').length;
+              return (
+                <div key={field} className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--fg)]">
+                      {label} ({nonEmptyCount})
+                    </span>
+                    <button
+                      type="button"
+                      disabled={items.length >= 25}
+                      onClick={() =>
+                        updateOpsDraft((w) => ({
+                          ...w,
+                          docsWaiting: {
+                            ...w.docsWaiting,
+                            [field]: [...w.docsWaiting[field], ''],
+                          },
+                        }))
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--soft)] border border-[var(--line)] text-xs font-medium text-[var(--fg)] hover:border-[var(--brand)] disabled:opacity-40"
+                    >
+                      <Plus className="w-3 h-3" /> Add
+                    </button>
+                  </div>
+                  {items.length === 0 ? (
+                    <div className="px-2.5 py-2 rounded-lg border border-dashed border-[var(--line)] text-[11px] text-[var(--faint)]">
+                      Click + Add to enter contract no.
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {items.map((contractVal, idx) => (
+                        <div key={idx} className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={contractVal}
+                            onChange={(e) =>
+                              updateOpsDraft((w) => {
+                                const next = [...w.docsWaiting[field]];
+                                next[idx] = e.target.value;
+                                return {
+                                  ...w,
+                                  docsWaiting: { ...w.docsWaiting, [field]: next },
+                                };
+                              })
+                            }
+                            placeholder="Contract no."
+                            className="w-full px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md mono"
+                          />
+                          <button
+                            type="button"
+                            aria-label={`Remove ${label} contract`}
+                            onClick={() =>
+                              updateOpsDraft((w) => ({
+                                ...w,
+                                docsWaiting: {
+                                  ...w.docsWaiting,
+                                  [field]: w.docsWaiting[field].filter((_, i) => i !== idx),
+                                },
+                              }))
+                            }
+                            className="p-1 text-[var(--faint)] hover:text-[var(--bad)] shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* F. Docs To Be Sent */}
+          <div className="space-y-2 pt-3 border-t border-[var(--line)]">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-[var(--fg)]">F. Docs To Be Sent</span>
+              <button
+                type="button"
+                disabled={opsDraft.docsToSend.length >= 25}
+                onClick={() =>
+                  updateOpsDraft((w) => ({
+                    ...w,
+                    docsToSend: [
+                      ...w.docsToSend,
+                      { lastWeekPlan: '', sentDate: '', nextWeekPlan: '', status: '' },
+                    ],
+                  }))
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--soft)] border border-[var(--line)] text-xs font-medium text-[var(--fg)]"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Doc
+              </button>
+            </div>
+            {opsDraft.docsToSend.map((row, idx) => (
+              <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                <input
+                  type="text"
+                  value={row.lastWeekPlan}
+                  onChange={(e) =>
+                    updateOpsDraft((w) => {
+                      const next = [...w.docsToSend];
+                      next[idx] = { ...next[idx], lastWeekPlan: e.target.value };
+                      return { ...w, docsToSend: next };
+                    })
+                  }
+                  placeholder="Last week plan"
+                  className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
+                />
+                <input
+                  type="text"
+                  value={row.sentDate}
+                  onChange={(e) =>
+                    updateOpsDraft((w) => {
+                      const next = [...w.docsToSend];
+                      next[idx] = { ...next[idx], sentDate: e.target.value };
+                      return { ...w, docsToSend: next };
+                    })
+                  }
+                  placeholder="Sent date / doc"
+                  className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
+                />
+                <input
+                  type="text"
+                  value={row.nextWeekPlan}
+                  onChange={(e) =>
+                    updateOpsDraft((w) => {
+                      const next = [...w.docsToSend];
+                      next[idx] = { ...next[idx], nextWeekPlan: e.target.value };
+                      return { ...w, docsToSend: next };
+                    })
+                  }
+                  placeholder="Next week plan"
+                  className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
+                />
+                <div className="sm:col-span-3 flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={row.status}
+                    onChange={(e) =>
+                      updateOpsDraft((w) => {
+                        const next = [...w.docsToSend];
+                        next[idx] = { ...next[idx], status: e.target.value };
+                        return { ...w, docsToSend: next };
+                      })
+                    }
+                    placeholder="Status"
+                    className="w-full px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateOpsDraft((w) => ({
+                        ...w,
+                        docsToSend: w.docsToSend.filter((_, i) => i !== idx),
+                      }))
+                    }
+                    className="p-1.5 text-[var(--faint)] hover:text-[var(--bad)]"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Add / Edit Document Modal */}
       {modalOpen && (

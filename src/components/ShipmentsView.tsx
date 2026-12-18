@@ -1,20 +1,29 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Box,
-  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
+  Download,
   FileSpreadsheet,
-  FileText,
+  GitCommitHorizontal,
   Pencil,
   Plus,
   Search,
-  Ship,
   Train,
+  Upload,
   Users,
 } from 'lucide-react';
-import { ShipmentStage, WeeklyEntry } from '../types/logistics';
+import {
+  ActivityLogItem,
+  ShipmentMilestonesMap,
+  ShipmentRow,
+  ShipmentStage,
+  WeeklyEntry,
+} from '../types/logistics';
 import {
   ACTION_OWNERS,
+  dayDiffIso,
   defaultActiveWeekId,
   extractShipments,
   findOfficer,
@@ -25,16 +34,26 @@ import {
   UnifiedShipmentItem,
 } from '../utils/portalHelpers';
 import { ModalDialog, OfficerAvatar, PageHeader, StatTile } from './PortalPrimitives';
-import { exportShipmentsExcel } from '../utils/excelExport';
+import { StatusLabel } from './StatusText';
+import {
+  exportFullHistoryCsv,
+  exportFullHistoryReportExcel,
+  exportShipmentsExcel,
+  ImportedShipmentCandidate,
+  parseShipmentsFromExcelFile,
+} from '../utils/excelExport';
 
 interface ShipmentsViewProps {
   weeks: WeeklyEntry[];
+  activity: ActivityLogItem[];
   activeOfficerName: string;
   onSaveWeek: (week: WeeklyEntry) => Promise<void> | void;
   onLogActivity: (text: string) => void;
   externalModalOpen?: boolean;
   onCloseExternalModal?: () => void;
 }
+
+type LogisticsTileFilter = 'all' | 'clue' | 'loaded';
 
 type OfficerFilterKey =
   | 'all'
@@ -73,20 +92,54 @@ function matchesOfficerFilter(ownerName: string, key: OfficerFilterKey): boolean
   return o.includes(key.toLowerCase());
 }
 
+function getStageVariance(est?: string, actual?: string): {
+  label: string;
+  tone: 'good' | 'warn' | 'bad' | 'neutral';
+} {
+  if (isIsoDate(est) && isIsoDate(actual)) {
+    const diff = dayDiffIso(actual!, est!);
+    if (diff === 0) return { label: 'On time', tone: 'good' };
+    if (diff < 0) return { label: `${Math.abs(diff)}d early`, tone: 'good' };
+    return { label: `+${diff}d late`, tone: 'bad' };
+  }
+  if (isIsoDate(actual)) return { label: 'Completed', tone: 'good' };
+  if (isIsoDate(est)) {
+    const today = todayIso();
+    if (est! < today) return { label: `${dayDiffIso(today, est!)}d overdue`, tone: 'warn' };
+    return { label: 'Scheduled', tone: 'neutral' };
+  }
+  return { label: 'Pending', tone: 'neutral' };
+}
+
 export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
   weeks,
+  activity,
   activeOfficerName,
   onSaveWeek,
   onLogActivity,
   externalModalOpen,
   onCloseExternalModal,
 }) => {
-  const [filter, setFilter] = useState<'all' | ShipmentStage>('all');
+  const [filter, setFilter] = useState<LogisticsTileFilter>('all');
   const [officerFilter, setOfficerFilter] = useState<OfficerFilterKey>('all');
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState<UnifiedShipmentItem | null>(null);
   const [creating, setCreating] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
+  const [exportingHistory, setExportingHistory] = useState(false);
+
+  // Expandable interactive milestone timeline state
+  const [expandedTimelineUid, setExpandedTimelineUid] = useState<string | null>(null);
+  const [timelineDraft, setTimelineDraft] = useState<ShipmentMilestonesMap>({});
+  const [savingTimeline, setSavingTimeline] = useState(false);
+
+  // Excel import modal state
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importCandidates, setImportCandidates] = useState<ImportedShipmentCandidate[]>([]);
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
+  const [importWeekId, setImportWeekId] = useState<string>(() => defaultActiveWeekId(weeks));
+  const [importingBusy, setImportingBusy] = useState(false);
 
   const [form, setForm] = useState<{
     contractNo: string;
@@ -205,7 +258,6 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
     const targetWeek = weeks.find((w) => w.id === targetWeekId);
     if (!targetWeek) return;
 
-    // If editing an item from another week or from clue -> shipments
     if (editing && (editing.weekId !== targetWeekId || editing.source === 'clue')) {
       const oldWeek = weeks.find((w) => w.id === editing.weekId);
       if (oldWeek) {
@@ -231,7 +283,21 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
           }
         : targetWeek;
 
-    const newRow = {
+    const existingMilestones: ShipmentMilestonesMap = editing?.milestones ? { ...editing.milestones } : {};
+    if (form.stageDate) {
+      existingMilestones[form.stage] = {
+        ...existingMilestones[form.stage],
+        actual: existingMilestones[form.stage]?.actual || form.stageDate,
+      };
+    }
+    if (form.vesselPlan) {
+      existingMilestones.vessel = {
+        ...existingMilestones.vessel,
+        est: existingMilestones.vessel?.est || form.vesselPlan,
+      };
+    }
+
+    const newRow: ShipmentRow = {
       contractNo: contract,
       buyer: form.buyer.trim(),
       certNo: form.certNo.trim(),
@@ -241,6 +307,7 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
       stageDate: form.stageDate,
       vesselPlan: form.vesselPlan,
       owner: form.owner,
+      milestones: existingMilestones,
     };
 
     const nextShipments = [...latestTarget.shipments];
@@ -278,28 +345,88 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
     closeModal();
   };
 
-  const handleAdvance = async (item: UnifiedShipmentItem) => {
-    const idx = SHIPMENT_STAGES.findIndex((x) => x.key === item.stage);
-    if (idx < 0 || idx >= SHIPMENT_STAGES.length - 1) return;
-    const nextStage = SHIPMENT_STAGES[idx + 1];
-
-    if (nextStage.key === 'loaded') {
+  const handleAdvanceLogistics = async (item: UnifiedShipmentItem) => {
+    if (item.stage === 'clue') {
       openEdit(item, 'loaded');
       return;
     }
+    if (item.stage !== 'loaded') return;
 
     const wk = weeks.find((w) => w.id === item.weekId);
     if (!wk || item.source !== 'shipments') return;
     const nextShipments = [...wk.shipments];
     const row = nextShipments[item.index];
     if (!row) return;
+    const todayDate = todayIso();
     nextShipments[item.index] = {
       ...row,
-      stage: nextStage.key,
-      stageDate: todayIso(),
+      stage: 'vessel',
+      stageDate: todayDate,
+      milestones: {
+        ...(row.milestones || {}),
+        vessel: {
+          ...(row.milestones?.vessel || {}),
+          est: row.milestones?.vessel?.est || row.vesselPlan || '',
+          actual: todayDate,
+        },
+      },
     };
     await onSaveWeek({ ...wk, shipments: nextShipments });
-    onLogActivity(`${activeOfficerName} moved ${item.contractNo} to "${nextStage.label}"`);
+    onLogActivity(`${activeOfficerName} handed ${item.contractNo} to Documentation ("On vessel")`);
+  };
+
+  const toggleTimeline = (item: UnifiedShipmentItem) => {
+    if (expandedTimelineUid === item.uid) {
+      setExpandedTimelineUid(null);
+      return;
+    }
+    const base: ShipmentMilestonesMap = structuredClone(item.milestones || {});
+    if (item.vesselPlan && !base.vessel?.est) {
+      base.vessel = { ...(base.vessel || {}), est: item.vesselPlan };
+    }
+    if (item.stageDate && !base[item.stage]?.actual) {
+      base[item.stage] = { ...(base[item.stage] || {}), actual: item.stageDate };
+    }
+    setTimelineDraft(base);
+    setExpandedTimelineUid(item.uid);
+  };
+
+  const saveMilestoneTimeline = async (item: UnifiedShipmentItem) => {
+    const wk = weeks.find((w) => w.id === item.weekId);
+    if (!wk) return;
+    setSavingTimeline(true);
+    try {
+      const next = structuredClone(wk);
+      if (item.source === 'clue') {
+        // Promote clue into shipments row when milestone timeline is edited
+        const clueRow = next.lastWeekClue[item.index];
+        if (!clueRow || next.shipments.length >= 25) return;
+        next.lastWeekClue = next.lastWeekClue.filter((_, i) => i !== item.index);
+        next.shipments.push({
+          contractNo: clueRow.contractNo,
+          buyer: clueRow.buyer,
+          certNo: clueRow.certNo,
+          containers: null,
+          remark: clueRow.remark,
+          stage: 'clue',
+          stageDate: timelineDraft.clue?.actual || todayIso(),
+          vesselPlan: timelineDraft.vessel?.est || '',
+          owner: clueRow.owner || 'Chaltu',
+          milestones: timelineDraft,
+        });
+      } else if (next.shipments[item.index]) {
+        next.shipments[item.index] = {
+          ...next.shipments[item.index],
+          vesselPlan: timelineDraft.vessel?.est || next.shipments[item.index].vesselPlan || '',
+          milestones: timelineDraft,
+        };
+      }
+      await onSaveWeek(next);
+      onLogActivity(`${activeOfficerName} updated milestone timeline for ${item.contractNo}`);
+      setExpandedTimelineUid(null);
+    } finally {
+      setSavingTimeline(false);
+    }
   };
 
   const countStage = (st: ShipmentStage) => allShipments.filter((s) => s.stage === st).length;
@@ -322,20 +449,107 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
     }
   };
 
+  const handleExportFullHistoryExcel = async () => {
+    setExportingHistory(true);
+    try {
+      await exportFullHistoryReportExcel({
+        weeks,
+        activity,
+        preparedBy: activeOfficerName,
+      });
+      onLogActivity(`${activeOfficerName} exported complete activity log & shipment history (.xlsx)`);
+    } finally {
+      setExportingHistory(false);
+    }
+  };
+
+  const handlePickImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = await parseShipmentsFromExcelFile(file);
+      setImportCandidates(parsed.items);
+      setImportWarnings(parsed.warnings);
+      setImportWeekId(defaultActiveWeekId(weeks));
+      setImportModalOpen(true);
+    } finally {
+      if (importInputRef.current) importInputRef.current.value = '';
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (importCandidates.length === 0) return;
+    const wk = weeks.find((w) => w.id === importWeekId);
+    if (!wk) return;
+    setImportingBusy(true);
+    try {
+      const remainingSlots = Math.max(0, 25 - wk.shipments.length);
+      const toInsert = importCandidates.slice(0, remainingSlots).map((c) => c.row);
+      await onSaveWeek({
+        ...wk,
+        shipments: [...wk.shipments, ...toInsert],
+      });
+      onLogActivity(
+        `${activeOfficerName} imported ${toInsert.length} shipments from Excel into Wk ${wk.weekNo}`
+      );
+      setImportModalOpen(false);
+      setImportCandidates([]);
+    } finally {
+      setImportingBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <PageHeader
         icon={<Box className="w-3.5 h-3.5" />}
-        eyebrow="Cargo shipments"
+        eyebrow="Logistics operations"
         title="Shipments"
-        subtitle="Track every contract from the first clue to payment."
+        subtitle="Manage cargo from initial clue to loading & vessel handoff. Documentation stages live in Documents."
         actions={
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
+              onClick={() => importInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] border border-[var(--line2)] bg-[var(--surface)] text-xs font-bold text-[var(--fg)] hover:bg-[var(--soft)]"
+            >
+              <Upload className="w-3.5 h-3.5 text-[var(--brand-fg)]" />
+              Import Excel
+            </button>
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={handlePickImportFile}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={handleExportFullHistoryExcel}
+              disabled={exportingHistory}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] border border-[var(--line2)] bg-[var(--surface)] text-xs font-bold text-[var(--fg)] hover:bg-[var(--soft)] disabled:opacity-50"
+              title="Download full multi-sheet Shipment History & Activity Log Excel workbook"
+            >
+              <Download className="w-3.5 h-3.5 text-[var(--brand-fg)]" />
+              {exportingHistory ? 'Building...' : 'Full History .xlsx'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                exportFullHistoryCsv({ weeks, activity });
+                onLogActivity(`${activeOfficerName} exported full activity log & shipment history (.csv)`);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] border border-[var(--line2)] bg-[var(--surface)] text-xs font-bold text-[var(--fg)] hover:bg-[var(--soft)]"
+              title="Download full Shipment History & Activity Log CSV"
+            >
+              <Download className="w-3.5 h-3.5" />
+              History .csv
+            </button>
+            <button
+              type="button"
               onClick={handleExportExcel}
               disabled={exportingExcel || filtered.length === 0}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-[10px] border border-[var(--line2)] bg-[var(--surface)] text-xs font-bold text-[var(--fg)] hover:bg-[var(--soft)] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[10px] border border-[var(--line2)] bg-[var(--surface)] text-xs font-bold text-[var(--fg)] hover:bg-[var(--soft)] disabled:opacity-50"
             >
               <FileSpreadsheet className="w-4 h-4 text-[var(--good)]" />
               {exportingExcel
@@ -354,13 +568,13 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
         }
       />
 
-      {/* 6 Interactive Filter Tiles */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      {/* Strictly 3 Logistics Status Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <StatTile
           icon={<Box className="w-4 h-4" />}
           value={allShipments.length}
           label="All shipments"
-          sub="Every stage"
+          sub="Full contract log"
           active={filter === 'all'}
           onClick={() => setFilter('all')}
         />
@@ -368,7 +582,7 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
           icon={<Clock className="w-4 h-4" />}
           value={countStage('clue')}
           label="Upcoming"
-          sub="Waiting to load"
+          sub="Waiting to load (Clue)"
           active={filter === 'clue'}
           onClick={() => setFilter('clue')}
         />
@@ -376,33 +590,9 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
           icon={<Train className="w-4 h-4" />}
           value={countStage('loaded')}
           label="Loaded"
-          sub="Loaded, not yet on vessel"
+          sub="Loaded, ready for vessel"
           active={filter === 'loaded'}
           onClick={() => setFilter('loaded')}
-        />
-        <StatTile
-          icon={<Ship className="w-4 h-4" />}
-          value={countStage('vessel')}
-          label="On vessel"
-          sub="Waiting for documents"
-          active={filter === 'vessel'}
-          onClick={() => setFilter('vessel')}
-        />
-        <StatTile
-          icon={<FileText className="w-4 h-4" />}
-          value={countStage('sent')}
-          label="Docs sent"
-          sub="With the bank"
-          active={filter === 'sent'}
-          onClick={() => setFilter('sent')}
-        />
-        <StatTile
-          icon={<CheckCircle2 className="w-4 h-4" />}
-          value={countStage('paid')}
-          label="Paid"
-          sub="Closed"
-          active={filter === 'paid'}
-          onClick={() => setFilter('paid')}
         />
       </div>
 
@@ -469,7 +659,7 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
       {/* Table */}
       <div className="bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-2 dbc-shadow">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[700px] border-collapse">
+          <table className="w-full min-w-[740px] border-collapse">
             <thead>
               <tr className="border-b border-[var(--line)]">
                 <th className="text-left text-[10.5px] font-bold uppercase tracking-[0.1em] text-[var(--faint)] px-3 py-2.5">
@@ -504,120 +694,245 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
               ) : (
                 filtered.map((s) => {
                   const stageIdx = SHIPMENT_STAGES.findIndex((x) => x.key === s.stage);
-                  const nextCta = SHIPMENT_STAGES[stageIdx]?.nextCta;
                   const vesselLate =
                     s.stage === 'loaded' && isIsoDate(s.vesselPlan) && s.vesselPlan < today;
+                  const isTimelineOpen = expandedTimelineUid === s.uid;
+                  const isLogisticsStage = s.stage === 'clue' || s.stage === 'loaded';
 
                   return (
-                    <tr key={s.uid} className="hover:bg-[var(--soft)] transition-colors">
-                      <td className="px-3 py-3">
-                        <span className="mono text-[12.5px] font-semibold text-[var(--fg)]">
-                          {s.contractNo}
-                        </span>
-                        <small className="block text-xs text-[var(--muted)]">{s.buyer || '—'}</small>
-                      </td>
-                      <td className="px-3 py-3 text-right font-mono-nums font-bold text-[var(--fg)]">
-                        {s.containers ?? '–'}
-                      </td>
-                      <td className="px-3 py-3">
-                        <span className="mono text-xs text-[var(--fg)]">{s.certNo || '–'}</span>
-                      </td>
-                      <td className="px-3 py-3">
-                        <div
-                          className="flex gap-1 w-[92px]"
-                          title={SHIPMENT_STAGES[stageIdx]?.label || s.stage}
-                        >
-                          {SHIPMENT_STAGES.map((st, idx) => (
-                            <i
-                              key={st.key}
-                              className={`flex-1 h-[5px] rounded-[3px] ${
-                                idx <= stageIdx && stageIdx > 0 ? 'bg-[var(--brand)]' : 'bg-[var(--line)]'
-                              }`}
-                            />
-                          ))}
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 text-[13px] text-[var(--fg)]">
-                        {s.stage === 'clue' && (
-                          <span>
-                            Waiting to load
-                            <small className="block text-xs text-[var(--muted)]">Wk {s.weekNo} clue</small>
+                    <React.Fragment key={s.uid}>
+                      <tr className="hover:bg-[var(--soft)] transition-colors">
+                        <td className="px-3 py-3">
+                          <span className="mono text-[12.5px] font-semibold text-[var(--fg)]">
+                            {s.contractNo}
                           </span>
-                        )}
-                        {s.stage === 'loaded' && (
-                          <span>
-                            Loaded · Wk {s.weekNo}
-                            {isIsoDate(s.vesselPlan) && (
-                              <small
-                                className={`block text-xs ${
-                                  vesselLate ? 'text-[var(--bad)] font-bold' : 'text-[var(--muted)]'
+                          <small className="block text-xs text-[var(--muted)]">{s.buyer || '—'}</small>
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono-nums font-bold text-[var(--fg)]">
+                          {s.containers ?? '–'}
+                        </td>
+                        <td className="px-3 py-3">
+                          <span className="mono text-xs text-[var(--fg)]">{s.certNo || '–'}</span>
+                        </td>
+                        <td className="px-3 py-3">
+                          <div
+                            className="flex gap-1 w-[92px]"
+                            title={SHIPMENT_STAGES[stageIdx]?.label || s.stage}
+                          >
+                            {SHIPMENT_STAGES.map((st, idx) => (
+                              <i
+                                key={st.key}
+                                className={`flex-1 h-[5px] rounded-[3px] ${
+                                  idx <= stageIdx && stageIdx > 0 ? 'bg-[var(--brand)]' : 'bg-[var(--line)]'
                                 }`}
-                              >
-                                Vessel planned {formatShortDate(s.vesselPlan)}
-                                {vesselLate ? ' · date passed' : ''}
-                              </small>
-                            )}
+                              />
+                            ))}
+                          </div>
+                        </td>
+                        <td className="px-3 py-3 text-[13px] text-[var(--fg)]">
+                          {s.stage === 'clue' && (
+                            <span>
+                              Waiting to load
+                              <small className="block text-xs text-[var(--muted)]">Wk {s.weekNo} clue</small>
+                            </span>
+                          )}
+                          {s.stage === 'loaded' && (
+                            <span>
+                              Loaded · Wk {s.weekNo}
+                              {isIsoDate(s.vesselPlan) && (
+                                <small
+                                  className={`block text-xs ${
+                                    vesselLate ? 'text-[var(--bad)] font-bold' : 'text-[var(--muted)]'
+                                  }`}
+                                >
+                                  Vessel planned {formatShortDate(s.vesselPlan)}
+                                  {vesselLate ? ' · date passed' : ''}
+                                </small>
+                              )}
+                            </span>
+                          )}
+                          {s.stage === 'vessel' && (
+                            <span>
+                              On vessel <small className="text-[11px] text-[var(--muted)]">(Docs)</small>
+                              {s.stageDate && (
+                                <small className="block text-xs text-[var(--muted)]">
+                                  {formatShortDate(s.stageDate)}
+                                </small>
+                              )}
+                            </span>
+                          )}
+                          {s.stage === 'sent' && (
+                            <span>
+                              Docs sent <small className="text-[11px] text-[var(--muted)]">(Docs)</small>
+                              {s.stageDate && (
+                                <small className="block text-xs text-[var(--muted)]">
+                                  {formatShortDate(s.stageDate)}
+                                </small>
+                              )}
+                            </span>
+                          )}
+                          {s.stage === 'paid' && (
+                            <span>
+                              Paid <small className="text-[11px] text-[var(--good)]">(Closed)</small>
+                              {s.stageDate && (
+                                <small className="block text-xs text-[var(--muted)]">
+                                  {formatShortDate(s.stageDate)}
+                                </small>
+                              )}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-3">
+                          <span className="inline-flex items-center gap-2 text-xs font-medium text-[var(--fg)]">
+                            <OfficerAvatar name={s.owner} />
+                            <span>{findOfficer(s.owner)?.name || s.owner}</span>
                           </span>
-                        )}
-                        {s.stage === 'vessel' && (
-                          <span>
-                            On vessel
-                            {s.stageDate && (
-                              <small className="block text-xs text-[var(--muted)]">
-                                {formatShortDate(s.stageDate)}
-                              </small>
-                            )}
-                          </span>
-                        )}
-                        {s.stage === 'sent' && (
-                          <span>
-                            Docs sent
-                            {s.stageDate && (
-                              <small className="block text-xs text-[var(--muted)]">
-                                {formatShortDate(s.stageDate)}
-                              </small>
-                            )}
-                          </span>
-                        )}
-                        {s.stage === 'paid' && (
-                          <span>
-                            Paid
-                            {s.stageDate && (
-                              <small className="block text-xs text-[var(--muted)]">
-                                {formatShortDate(s.stageDate)}
-                              </small>
-                            )}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3 py-3">
-                        <span className="inline-flex items-center gap-2 text-xs font-medium text-[var(--fg)]">
-                          <OfficerAvatar name={s.owner} />
-                          <span>{findOfficer(s.owner)?.name || s.owner}</span>
-                        </span>
-                      </td>
-                      <td className="px-3 py-3">
-                        <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                          {nextCta && (
+                        </td>
+                        <td className="px-3 py-3">
+                          <div className="flex items-center justify-end gap-1.5 flex-wrap">
                             <button
                               type="button"
-                              onClick={() => handleAdvance(s)}
-                              className="px-2.5 py-1 rounded-lg bg-[var(--brand-t)] border border-[var(--brand-t2)] text-[var(--brand-fg)] text-xs font-bold hover:bg-[var(--brand-t2)]"
+                              onClick={() => toggleTimeline(s)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-bold transition-colors ${
+                                isTimelineOpen
+                                  ? 'bg-[var(--brand)] border-[var(--brand)] text-white'
+                                  : 'bg-[var(--bg)] border-[var(--line2)] text-[var(--fg)] hover:bg-[var(--soft)]'
+                              }`}
+                              title="View & edit estimated vs actual milestone timeline"
                             >
-                              {nextCta}
+                              <GitCommitHorizontal className="w-3.5 h-3.5" />
+                              Timeline
+                              {isTimelineOpen ? (
+                                <ChevronUp className="w-3 h-3" />
+                              ) : (
+                                <ChevronDown className="w-3 h-3" />
+                              )}
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => openEdit(s)}
-                            aria-label="Edit shipment"
-                            className="p-1.5 rounded-lg text-[var(--muted)] hover:bg-[var(--soft)] hover:text-[var(--fg)]"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
+
+                            {isLogisticsStage ? (
+                              <button
+                                type="button"
+                                onClick={() => handleAdvanceLogistics(s)}
+                                className="px-2.5 py-1 rounded-lg bg-[var(--brand-t)] border border-[var(--brand-t2)] text-[var(--brand-fg)] text-xs font-bold hover:bg-[var(--brand-t2)]"
+                              >
+                                {s.stage === 'clue' ? 'Mark loaded' : 'Mark on vessel'}
+                              </button>
+                            ) : (
+                              <StatusLabel
+                                status={SHIPMENT_STAGES[stageIdx]?.label || s.stage}
+                                tone={s.stage === 'paid' ? 'good' : 'info'}
+                              />
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => openEdit(s)}
+                              aria-label="Edit shipment"
+                              className="p-1.5 rounded-lg text-[var(--muted)] hover:bg-[var(--soft)] hover:text-[var(--fg)]"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+
+                      {isTimelineOpen && (
+                        <tr className="bg-[var(--bg)]">
+                          <td colSpan={7} className="p-4">
+                            <div className="bg-[var(--surface)] border border-[var(--line2)] rounded-xl p-4 space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <div className="text-xs font-extrabold text-[var(--fg)]">
+                                    Milestone Timeline · {s.contractNo} ({s.buyer || 'Export Contract'})
+                                  </div>
+                                  <div className="text-[11px] text-[var(--muted)]">
+                                    Compare Estimated (Planned) vs Actual completion dates across all 5 transit milestones.
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedTimelineUid(null)}
+                                    className="px-2.5 py-1 rounded-lg border border-[var(--line2)] text-xs font-semibold text-[var(--muted)] hover:text-[var(--fg)]"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={savingTimeline}
+                                    onClick={() => saveMilestoneTimeline(s)}
+                                    className="px-3 py-1 rounded-lg bg-[var(--brand)] text-white text-xs font-bold hover:bg-[var(--brand-d)] disabled:opacity-50"
+                                  >
+                                    {savingTimeline ? 'Saving...' : 'Save Timeline'}
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                                {SHIPMENT_STAGES.map((st, idx) => {
+                                  const reached = idx <= stageIdx;
+                                  const isCurrent = idx === stageIdx;
+                                  const m = timelineDraft[st.key] || {};
+                                  const variance = getStageVariance(m.est, m.actual);
+
+                                  return (
+                                    <div
+                                      key={st.key}
+                                      className={`rounded-xl border p-3 space-y-2 ${
+                                        isCurrent
+                                          ? 'border-[var(--brand)] bg-[var(--brand-t)]/30'
+                                          : reached
+                                          ? 'border-[var(--line2)] bg-[var(--bg)]'
+                                          : 'border-[var(--line)] bg-[var(--bg)] opacity-85'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-1">
+                                        <span className="text-xs font-extrabold text-[var(--fg)]">
+                                          {idx + 1}. {st.label}
+                                        </span>
+                                        <StatusLabel status={variance.label} tone={variance.tone} />
+                                      </div>
+                                      <label className="block space-y-0.5">
+                                        <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--faint)]">
+                                          Est. Date
+                                        </span>
+                                        <input
+                                          type="date"
+                                          value={m.est || ''}
+                                          onChange={(e) =>
+                                            setTimelineDraft((prev) => ({
+                                              ...prev,
+                                              [st.key]: { ...prev[st.key], est: e.target.value },
+                                            }))
+                                          }
+                                          className="w-full px-2 py-1 text-[11px] bg-[var(--surface)] border border-[var(--line2)] rounded-md font-mono-nums"
+                                        />
+                                      </label>
+                                      <label className="block space-y-0.5">
+                                        <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--faint)]">
+                                          Actual Date
+                                        </span>
+                                        <input
+                                          type="date"
+                                          value={m.actual || ''}
+                                          onChange={(e) =>
+                                            setTimelineDraft((prev) => ({
+                                              ...prev,
+                                              [st.key]: { ...prev[st.key], actual: e.target.value },
+                                            }))
+                                          }
+                                          className="w-full px-2 py-1 text-[11px] bg-[var(--surface)] border border-[var(--line2)] rounded-md font-mono-nums"
+                                        />
+                                      </label>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
                 })
               )}
@@ -756,6 +1071,81 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
                 className="w-full px-3 py-2 text-xs border border-[var(--line2)] rounded-[10px]"
               />
             </label>
+          </div>
+        </ModalDialog>
+      )}
+
+      {/* Excel Import Preview Modal */}
+      {importModalOpen && (
+        <ModalDialog
+          icon={<FileSpreadsheet className="w-4 h-4" />}
+          title="Import shipments from Excel"
+          subtitle={`${importCandidates.length} shipment rows detected`}
+          saveLabel={importingBusy ? 'Importing...' : `Import ${importCandidates.length} Shipments`}
+          onClose={() => {
+            setImportModalOpen(false);
+            setImportCandidates([]);
+          }}
+          onSave={handleConfirmImport}
+        >
+          <div className="space-y-3">
+            {importWarnings.map((w, idx) => (
+              <div
+                key={idx}
+                className="px-3 py-2 rounded-lg bg-[var(--warn-bg)] text-[var(--warn)] text-xs font-semibold"
+              >
+                {w}
+              </div>
+            ))}
+            <label className="block">
+              <span className="block text-xs font-bold text-[var(--muted)] mb-1">
+                Target week to add these shipments
+              </span>
+              <select
+                value={importWeekId}
+                onChange={(e) => setImportWeekId(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-[var(--line2)] rounded-[10px]"
+              >
+                {sortedWeeks.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    Wk {w.weekNo} · {w.weekRange} ({w.shipments.length}/25 rows used)
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="max-h-64 overflow-y-auto border border-[var(--line)] rounded-xl">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="bg-[var(--soft)] border-b border-[var(--line)] text-left text-[10px] uppercase text-[var(--muted)]">
+                    <th className="px-2.5 py-2">Contract</th>
+                    <th className="px-2.5 py-2">Buyer</th>
+                    <th className="px-2.5 py-2 text-right">Cont.</th>
+                    <th className="px-2.5 py-2">Stage</th>
+                    <th className="px-2.5 py-2">Owner</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--line)]">
+                  {importCandidates.map((c, idx) => (
+                    <tr key={idx}>
+                      <td className="px-2.5 py-1.5 mono font-semibold">{c.row.contractNo}</td>
+                      <td className="px-2.5 py-1.5">{c.row.buyer || '—'}</td>
+                      <td className="px-2.5 py-1.5 text-right font-mono-nums">
+                        {c.row.containers ?? '—'}
+                      </td>
+                      <td className="px-2.5 py-1.5">{c.row.stage}</td>
+                      <td className="px-2.5 py-1.5">{c.row.owner}</td>
+                    </tr>
+                  ))}
+                  {importCandidates.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-6 text-center text-[var(--muted)]">
+                        No valid shipment rows found in this file.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </ModalDialog>
       )}

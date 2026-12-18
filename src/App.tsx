@@ -217,6 +217,9 @@ function AppShell() {
     [activeOfficerName]
   );
 
+  const isDirectorLocked = normalizeEmail(authUser?.email) === 'kirubel@dayebensacoffee.com';
+  const effectiveTab: NavTab = isDirectorLocked ? 'director' : activeTab;
+
   // Persist local PC snapshot whenever core state changes
   useEffect(() => {
     saveLocalWorkbook({
@@ -667,6 +670,11 @@ function AppShell() {
   };
 
   const navigate = (tab: NavTab) => {
+    if (isDirectorLocked) {
+      setActiveTab('director');
+      setMobileMenuOpen(false);
+      return;
+    }
     setActiveTab(tab);
     if (tab === 'meetings') {
       setMeetingEditorOpen(false);
@@ -675,6 +683,7 @@ function AppShell() {
   };
 
   const handleQuickAddPick = (target: Exclude<QuickAddTarget, null>) => {
+    if (isDirectorLocked) return;
     setQuickAddOpen(false);
     if (target === 'ship') setActiveTab('shipments');
     else if (target === 'doc') setActiveTab('documents');
@@ -918,13 +927,15 @@ function AppShell() {
 
   return (
     <div className="min-h-screen flex bg-[var(--bg)] text-[var(--fg)]">
-      {/* Desktop Sidebar (252px) */}
-      <aside className="hidden lg:block w-[252px] shrink-0 sticky top-0 h-screen">
-        {sidebarContent}
-      </aside>
+      {/* Desktop Sidebar (252px) — hidden in locked executive-only view */}
+      {!isDirectorLocked && (
+        <aside className="hidden lg:block w-[252px] shrink-0 sticky top-0 h-screen">
+          {sidebarContent}
+        </aside>
+      )}
 
       {/* Mobile Sidebar Drawer */}
-      {mobileMenuOpen && (
+      {!isDirectorLocked && mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div className="w-[264px] h-full relative z-10">{sidebarContent}</div>
           <button
@@ -944,65 +955,71 @@ function AppShell() {
           className="sticky top-0 z-30 h-14 bg-[var(--surface)] border-b border-[var(--line)] px-4 lg:px-7 flex items-center justify-between gap-3"
         >
           <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen((v) => !v)}
-              className="lg:hidden p-1.5 rounded-lg border border-[var(--line2)] text-[var(--fg)] hover:bg-[var(--soft)]"
-              aria-label="Toggle menu"
-            >
-              {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-            </button>
+            {isDirectorLocked ? (
+              <BrandLogo compact />
+            ) : (
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen((v) => !v)}
+                className="lg:hidden p-1.5 rounded-lg border border-[var(--line2)] text-[var(--fg)] hover:bg-[var(--soft)]"
+                aria-label="Toggle menu"
+              >
+                {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+              </button>
+            )}
             <div className="text-[13.5px] text-[var(--muted)] truncate flex items-center gap-2">
               <span className="hidden sm:inline">
-                {activeTab === 'director' ? 'Top Management' : 'Workspace'}
+                {effectiveTab === 'director' ? 'Top Management' : 'Workspace'}
               </span>
               <span className="hidden sm:inline text-[var(--faint)]">›</span>
-              <strong className="text-[var(--fg)] font-bold">{NAV_LABELS[activeTab]}</strong>
+              <strong className="text-[var(--fg)] font-bold">{NAV_LABELS[effectiveTab]}</strong>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0 relative">
-            {/* + Quick add */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  setQuickAddOpen((v) => !v);
-                  setAlertsOpen(false);
-                  setUserMenuOpen(false);
-                  setThemeMenuOpen(false);
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--brand)] text-white text-xs font-bold hover:bg-[var(--brand-d)] whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Quick add</span>
-                <span className="sm:hidden">Add</span>
-              </button>
+            {/* + Quick add (hidden for executive-only view) */}
+            {!isDirectorLocked && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickAddOpen((v) => !v);
+                    setAlertsOpen(false);
+                    setUserMenuOpen(false);
+                    setThemeMenuOpen(false);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--brand)] text-white text-xs font-bold hover:bg-[var(--brand-d)] whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Quick add</span>
+                  <span className="sm:hidden">Add</span>
+                </button>
 
-              {quickAddOpen && (
-                <div className="absolute right-0 top-[calc(100%+8px)] w-52 bg-[var(--surface)] border border-[var(--line)] rounded-[14px] p-1.5 shadow-xl z-40">
-                  {(
-                    [
-                      ['ship', 'Shipment', <Box key="s" className="w-4 h-4 text-[var(--brand-fg)]" />],
-                      ['doc', 'Document task', <FileText key="d" className="w-4 h-4 text-[var(--brand-fg)]" />],
-                      ['act', 'Action', <CheckCircle2 key="a" className="w-4 h-4 text-[var(--brand-fg)]" />],
-                      ['pay', 'Payment', <Coins key="p" className="w-4 h-4 text-[var(--brand-fg)]" />],
-                      ['cost', 'Cost', <Coins key="c" className="w-4 h-4 text-[var(--warn)]" />],
-                    ] as const
-                  ).map(([id, label, icon]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => handleQuickAddPick(id)}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[9px] text-[13px] font-semibold text-[var(--fg)] hover:bg-[var(--soft)] text-left"
-                    >
-                      {icon}
-                      <span>{label}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+                {quickAddOpen && (
+                  <div className="absolute right-0 top-[calc(100%+8px)] w-52 bg-[var(--surface)] border border-[var(--line)] rounded-[14px] p-1.5 shadow-xl z-40">
+                    {(
+                      [
+                        ['ship', 'Shipment', <Box key="s" className="w-4 h-4 text-[var(--brand-fg)]" />],
+                        ['doc', 'Document task', <FileText key="d" className="w-4 h-4 text-[var(--brand-fg)]" />],
+                        ['act', 'Action', <CheckCircle2 key="a" className="w-4 h-4 text-[var(--brand-fg)]" />],
+                        ['pay', 'Payment', <Coins key="p" className="w-4 h-4 text-[var(--brand-fg)]" />],
+                        ['cost', 'Cost', <Coins key="c" className="w-4 h-4 text-[var(--warn)]" />],
+                      ] as const
+                    ).map(([id, label, icon]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => handleQuickAddPick(id)}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[9px] text-[13px] font-semibold text-[var(--fg)] hover:bg-[var(--soft)] text-left"
+                      >
+                        {icon}
+                        <span>{label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Color Theme Picker */}
             <div className="relative">
@@ -1129,7 +1146,9 @@ function AppShell() {
                           type="button"
                           onClick={() => {
                             setAlertsOpen(false);
-                            navigate(al.tab);
+                            if (!isDirectorLocked) {
+                              navigate(al.tab);
+                            }
                           }}
                           className="w-full text-left flex items-start gap-2.5 px-2.5 py-2.5 hover:bg-[var(--soft)] rounded-lg transition-colors"
                         >
@@ -1182,17 +1201,19 @@ function AppShell() {
                       {authUser?.email || `${activeOfficer.roleTitle} · PC Local`}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUserMenuOpen(false);
-                      setPickerOpen(true);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[9px] text-[13px] font-semibold text-[var(--fg)] hover:bg-[var(--soft)] text-left"
-                  >
-                    <RefreshCw className="w-4 h-4 text-[var(--brand-fg)]" />
-                    Switch person
-                  </button>
+                  {!isDirectorLocked && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        setPickerOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[9px] text-[13px] font-semibold text-[var(--fg)] hover:bg-[var(--soft)] text-left"
+                    >
+                      <RefreshCw className="w-4 h-4 text-[var(--brand-fg)]" />
+                      Switch person
+                    </button>
+                  )}
                   {authUser ? (
                     <button
                       type="button"
@@ -1213,28 +1234,32 @@ function AppShell() {
                       {authBusy ? 'Signing in...' : 'Google Sign-In Sync'}
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUserMenuOpen(false);
-                      handleDownloadJsonBackup();
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[9px] text-[13px] font-semibold text-[var(--fg)] hover:bg-[var(--soft)] text-left"
-                  >
-                    <Download className="w-4 h-4 text-[var(--muted)]" />
-                    Download backup
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUserMenuOpen(false);
-                      setHelpOpen(true);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[9px] text-[13px] font-semibold text-[var(--fg)] hover:bg-[var(--soft)] text-left"
-                  >
-                    <HelpCircle className="w-4 h-4 text-[var(--muted)]" />
-                    How it works
-                  </button>
+                  {!isDirectorLocked && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUserMenuOpen(false);
+                          handleDownloadJsonBackup();
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[9px] text-[13px] font-semibold text-[var(--fg)] hover:bg-[var(--soft)] text-left"
+                      >
+                        <Download className="w-4 h-4 text-[var(--muted)]" />
+                        Download backup
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUserMenuOpen(false);
+                          setHelpOpen(true);
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[9px] text-[13px] font-semibold text-[var(--fg)] hover:bg-[var(--soft)] text-left"
+                      >
+                        <HelpCircle className="w-4 h-4 text-[var(--muted)]" />
+                        How it works
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -1257,19 +1282,28 @@ function AppShell() {
 
         {/* Active Page Content */}
         <main className="flex-1 p-4 lg:p-7 max-w-[1280px] w-full mx-auto pb-20">
-          {activeTab === 'director' && (
+          {effectiveTab === 'director' && (
             <DirectorSummaryView
               workspace={workspace}
               computed={computed}
               reviews={reviews}
+              isLockedExecutive={isDirectorLocked}
+              comments={comments}
+              activeOfficerName={activeOfficerName}
+              isCloudMode={isCloudMode}
+              isSupervisor={isSupervisor}
+              currentUserUid={authUser?.uid || null}
+              onAddComment={handleAddComment}
+              onToggleCommentResolved={handleToggleCommentResolved}
+              onDeleteComment={handleDeleteComment}
               onExportPdf={() => handleExportPdfReport('director')}
               onExportHtml={handleExportHtmlReport}
-              onOpenWeekChat={handleOpenWeek}
-              onSwitchToTeamView={() => navigate('home')}
+              onOpenWeekChat={isDirectorLocked ? undefined : handleOpenWeek}
+              onSwitchToTeamView={isDirectorLocked ? undefined : () => navigate('home')}
             />
           )}
 
-          {activeTab === 'home' && (
+          {!isDirectorLocked && effectiveTab === 'home' && (
             <HomeView
               activeOfficerName={activeOfficerName}
               computed={computed}
@@ -1286,9 +1320,10 @@ function AppShell() {
             />
           )}
 
-          {activeTab === 'shipments' && (
+          {!isDirectorLocked && effectiveTab === 'shipments' && (
             <ShipmentsView
               weeks={weeks}
+              activity={activity}
               activeOfficerName={activeOfficerName}
               onSaveWeek={handleSaveWeek}
               onLogActivity={logActivity}
@@ -1297,7 +1332,7 @@ function AppShell() {
             />
           )}
 
-          {activeTab === 'documents' && (
+          {!isDirectorLocked && effectiveTab === 'documents' && (
             <DocumentsView
               weeks={weeks}
               docMeta={docMeta}
@@ -1310,7 +1345,7 @@ function AppShell() {
             />
           )}
 
-          {activeTab === 'money' && (
+          {!isDirectorLocked && effectiveTab === 'money' && (
             <MoneyView
               weeks={weeks}
               computed={computed}
@@ -1323,7 +1358,7 @@ function AppShell() {
             />
           )}
 
-          {activeTab === 'actions' && (
+          {!isDirectorLocked && effectiveTab === 'actions' && (
             <ActionsView
               weeks={weeks}
               activeOfficerName={activeOfficerName}
@@ -1334,7 +1369,7 @@ function AppShell() {
             />
           )}
 
-          {activeTab === 'meetings' && (
+          {!isDirectorLocked && effectiveTab === 'meetings' && (
             <MeetingsView
               computed={computed}
               months={months}
@@ -1358,7 +1393,7 @@ function AppShell() {
             />
           )}
 
-          {activeTab === 'plan' && (
+          {!isDirectorLocked && effectiveTab === 'plan' && (
             <PlanTargetsView
               computed={computed}
               months={months}
@@ -1371,7 +1406,7 @@ function AppShell() {
             />
           )}
 
-          {activeTab === 'team' && (
+          {!isDirectorLocked && effectiveTab === 'team' && (
             <TeamGuideView
               workspace={workspace}
               weeks={weeks}
@@ -1407,18 +1442,20 @@ function AppShell() {
         </main>
       </div>
 
-      {/* Floating Bottom-Right Help Pill */}
-      <button
-        type="button"
-        onClick={() => setHelpOpen(true)}
-        className="no-print fixed right-4 bottom-4 z-40 inline-flex items-center gap-2 px-3.5 py-2.5 rounded-full bg-[var(--surface)] border border-[var(--line2)] text-xs font-bold text-[var(--fg)] shadow-lg hover:bg-[var(--brand-t)] hover:border-[var(--brand)]"
-      >
-        <HelpCircle className="w-4 h-4 text-[var(--brand-fg)]" />
-        <span>Need help?</span>
-      </button>
+      {/* Floating Bottom-Right Help Pill — operational team only */}
+      {!isDirectorLocked && (
+        <button
+          type="button"
+          onClick={() => setHelpOpen(true)}
+          className="no-print fixed right-4 bottom-4 z-40 inline-flex items-center gap-2 px-3.5 py-2.5 rounded-full bg-[var(--surface)] border border-[var(--line2)] text-xs font-bold text-[var(--fg)] shadow-lg hover:bg-[var(--brand-t)] hover:border-[var(--brand)]"
+        >
+          <HelpCircle className="w-4 h-4 text-[var(--brand-fg)]" />
+          <span>Need help?</span>
+        </button>
+      )}
 
       {/* Switch Person Modal */}
-      {pickerOpen && (
+      {!isDirectorLocked && pickerOpen && (
         <ModalDialog
           icon={<Users className="w-5 h-5" />}
           title="Who is using the portal?"

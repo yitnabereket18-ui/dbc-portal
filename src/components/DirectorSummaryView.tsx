@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   Box,
@@ -8,20 +8,42 @@ import {
   Crown,
   Download,
   FileCode2,
+  Lock,
   MessageSquare,
   TrendingUp,
 } from 'lucide-react';
 import { DashboardComputation, formatMoneyM } from '../utils/calculations';
-import { PeriodReview, WorkspaceConfig } from '../types/logistics';
+import {
+  CommentTopicTag,
+  PeriodReview,
+  WeekComment,
+  WorkspaceConfig,
+} from '../types/logistics';
 import { useCountUp } from '../utils/useCountUp';
 import { CumulativeContainersChart, MonthlyContainersChart } from './Charts';
-import { PageHeader, StatTile } from './PortalPrimitives';
+import { ModalDialog, PageHeader, StatTile } from './PortalPrimitives';
 import { StatusLabel } from './StatusText';
+import { WeekChatSidebar } from './WeekChatSidebar';
 
 interface DirectorSummaryViewProps {
   workspace: WorkspaceConfig;
   computed: DashboardComputation;
   reviews: PeriodReview[];
+  isLockedExecutive?: boolean;
+  comments: WeekComment[];
+  activeOfficerName: string;
+  isCloudMode: boolean;
+  isSupervisor: boolean;
+  currentUserUid: string | null;
+  onAddComment: (input: {
+    weekId: string;
+    authorName: string;
+    authorRole: string;
+    tag: CommentTopicTag;
+    message: string;
+  }) => Promise<void> | void;
+  onToggleCommentResolved: (comment: WeekComment) => Promise<void> | void;
+  onDeleteComment: (commentId: string) => Promise<void> | void;
   onExportPdf: () => void;
   onExportHtml: () => void;
   onOpenWeekChat?: (weekId: string) => void;
@@ -32,11 +54,21 @@ export const DirectorSummaryView: React.FC<DirectorSummaryViewProps> = ({
   workspace,
   computed,
   reviews,
+  isLockedExecutive = false,
+  comments,
+  activeOfficerName,
+  isCloudMode,
+  isSupervisor,
+  currentUserUid,
+  onAddComment,
+  onToggleCommentResolved,
+  onDeleteComment,
   onExportPdf,
   onExportHtml,
   onOpenWeekChat,
   onSwitchToTeamView,
 }) => {
+  const [execChatOpen, setExecChatOpen] = useState(false);
   const latestWeek = computed.latestActiveWeek;
   const minuteWeek = computed.latestMinuteWeek;
   const payWeek = computed.latestPaymentWeek;
@@ -83,17 +115,29 @@ export const DirectorSummaryView: React.FC<DirectorSummaryViewProps> = ({
         }`}
         actions={
           <>
-            {onOpenWeekChat && latestWeek && (
+            {isLockedExecutive && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] bg-[var(--brand-t)] border border-[var(--brand-t2)] text-[var(--brand-fg)] text-xs font-bold">
+                <Lock className="w-3.5 h-3.5" />
+                Executive-Only View
+              </span>
+            )}
+            {latestWeek && (
               <button
                 type="button"
-                onClick={() => onOpenWeekChat(latestWeek.week.id)}
+                onClick={() => {
+                  if (isLockedExecutive || !onOpenWeekChat) {
+                    setExecChatOpen(true);
+                  } else {
+                    onOpenWeekChat(latestWeek.week.id);
+                  }
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] border border-[var(--line2)] bg-[var(--surface)] text-xs font-bold text-[var(--fg)] hover:bg-[var(--soft)]"
               >
                 <MessageSquare className="w-3.5 h-3.5 text-[var(--brand-fg)]" />
                 Wk {latestWeek.week.weekNo} Chat
               </button>
             )}
-            {onSwitchToTeamView && (
+            {!isLockedExecutive && onSwitchToTeamView && (
               <button
                 type="button"
                 onClick={onSwitchToTeamView}
@@ -347,6 +391,29 @@ export const DirectorSummaryView: React.FC<DirectorSummaryViewProps> = ({
             ))}
           </div>
         </div>
+      )}
+      {/* Inline Executive Chat Modal for Locked Director View */}
+      {execChatOpen && latestWeek && (
+        <ModalDialog
+          icon={<MessageSquare className="w-4 h-4" />}
+          title={`Week ${latestWeek.week.weekNo} Team Bottleneck Chat`}
+          subtitle="Review operational discussions and post management guidance without leaving Director View."
+          hideFooter
+          onClose={() => setExecChatOpen(false)}
+        >
+          <WeekChatSidebar
+            weekId={latestWeek.week.id}
+            weekNo={latestWeek.week.weekNo}
+            comments={comments}
+            activeOfficerName={activeOfficerName}
+            isCloudMode={isCloudMode}
+            isSupervisor={isSupervisor}
+            currentUserUid={currentUserUid}
+            onAddComment={onAddComment}
+            onToggleResolved={onToggleCommentResolved}
+            onDeleteComment={onDeleteComment}
+          />
+        </ModalDialog>
       )}
     </div>
   );
