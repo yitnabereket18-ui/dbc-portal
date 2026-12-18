@@ -1,12 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Clock,
   Coins,
   Pencil,
   Plus,
   Wallet,
+  X,
 } from 'lucide-react';
 import { WeeklyEntry } from '../types/logistics';
 import { DashboardComputation } from '../utils/calculations';
@@ -15,6 +17,9 @@ import {
   extractMoney,
   formatCompactUsd,
   formatDateWithYear,
+  loadCustomBanks,
+  saveCustomBank,
+  STANDARD_BANKS,
   todayIso,
   UnifiedCostItem,
   UnifiedPaymentItem,
@@ -46,6 +51,9 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
 
   const [payModal, setPayModal] = useState(false);
   const [editPay, setEditPay] = useState<UnifiedPaymentItem | null>(null);
+  const [customBanks, setCustomBanks] = useState<string[]>(() => loadCustomBanks());
+  const [customBankOpen, setCustomBankOpen] = useState(false);
+  const [customBankDraft, setCustomBankDraft] = useState('');
   const [payForm, setPayForm] = useState<{
     kind: 'paid' | 'waiting' | 'overdue';
     party: string;
@@ -467,16 +475,78 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                 <option value="overdue">Overdue</option>
               </select>
             </label>
-            <label className="block">
+            <div className="block">
               <span className="block text-xs font-bold text-[var(--muted)] mb-1">Bank or buyer *</span>
-              <input
-                type="text"
-                value={payForm.party}
-                onChange={(e) => setPayForm((f) => ({ ...f, party: e.target.value }))}
-                placeholder="e.g. Awash Bank / Buyer"
-                className="w-full px-3 py-2 text-xs border border-[var(--line2)] rounded-[10px]"
-              />
-            </label>
+              {customBankOpen ? (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={customBankDraft}
+                    onChange={(e) => setCustomBankDraft(e.target.value)}
+                    placeholder="Enter custom bank or buyer"
+                    autoFocus
+                    className="w-full px-3 py-2 text-xs border border-[var(--brand)] rounded-[10px]"
+                  />
+                  <button
+                    type="button"
+                    title="Save bank"
+                    onClick={() => {
+                      const clean = customBankDraft.trim();
+                      if (clean) {
+                        setCustomBanks(saveCustomBank(clean));
+                        setPayForm((f) => ({ ...f, party: clean }));
+                      }
+                      setCustomBankOpen(false);
+                      setCustomBankDraft('');
+                    }}
+                    className="p-2 rounded-[10px] bg-[var(--brand)] text-white"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Cancel"
+                    onClick={() => {
+                      setCustomBankOpen(false);
+                      setCustomBankDraft('');
+                    }}
+                    className="p-2 rounded-[10px] bg-[var(--soft)] text-[var(--muted)]"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={payForm.party}
+                    onChange={(e) => setPayForm((f) => ({ ...f, party: e.target.value }))}
+                    className="w-full px-3 py-2 text-xs border border-[var(--line2)] rounded-[10px] bg-[var(--surface)]"
+                  >
+                    <option value="">Select bank...</option>
+                    {Array.from(new Set([...STANDARD_BANKS, ...customBanks])).map((bank) => (
+                      <option key={bank} value={bank}>
+                        {bank}
+                      </option>
+                    ))}
+                    {payForm.party.trim() !== '' &&
+                      !Array.from(new Set([...STANDARD_BANKS, ...customBanks])).some(
+                        (b) => b.toLowerCase() === payForm.party.trim().toLowerCase()
+                      ) && <option value={payForm.party}>{payForm.party}</option>}
+                  </select>
+                  <button
+                    type="button"
+                    title="Add or write custom bank not listed"
+                    onClick={() => {
+                      setCustomBankDraft(payForm.party || '');
+                      setCustomBankOpen(true);
+                    }}
+                    className="p-2 rounded-[10px] border border-[var(--line2)] bg-[var(--soft)] text-[var(--muted)] hover:text-[var(--brand-fg)]"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
             <label className="block">
               <span className="block text-xs font-bold text-[var(--muted)] mb-1">Amount (USD) *</span>
               <input

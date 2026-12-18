@@ -79,6 +79,55 @@ export const DOC_TYPE_TO_GROUP: Record<string, keyof DocsWaitingGroup> = {
   'ICO / Annex / Quality': 'icoAnnexQuality',
 };
 
+export const DOCS_TO_SEND_STATUSES = [
+  'ICO / Annex / Quality',
+  'Original B/L',
+  'B/L Correction',
+  'Draft B/L',
+  'Docs are ready for customer',
+] as const;
+
+export const STANDARD_BANKS = [
+  'BOA',
+  'SKIET',
+  'SIDAMA',
+  'CBE',
+  'AWASH',
+  'DASHEN',
+  'DEBUB',
+] as const;
+
+const CUSTOM_BANKS_KEY = 'dbc_custom_banks_v1';
+
+export function loadCustomBanks(): string[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_BANKS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((s) => String(s).trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomBank(name: string): string[] {
+  const clean = name.trim();
+  if (!clean) return loadCustomBanks();
+  const existing = loadCustomBanks();
+  const allKnown = new Set([...STANDARD_BANKS.map((b) => b.toLowerCase()), ...existing.map((b) => b.toLowerCase())]);
+  if (allKnown.has(clean.toLowerCase())) {
+    return existing;
+  }
+  const next = [...existing, clean];
+  try {
+    localStorage.setItem(CUSTOM_BANKS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota failures
+  }
+  return next;
+}
+
 export const CHALLENGE_CODE_LABELS: Record<Exclude<ChallengeCode, ''>, string> = {
   BL: 'Bill of lading',
   DOC: 'Documents',

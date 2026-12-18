@@ -1,13 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  Columns2,
   Copy,
   Download,
   FileText,
   MessageSquare,
+  Pencil,
   Plus,
   Save,
+  Ship,
   Trash2,
+  Truck,
+  Wallet,
+  X,
 } from 'lucide-react';
 import {
   ChallengeCode,
@@ -21,7 +27,13 @@ import {
   formatMoneyFull,
   weekHasAnyData,
 } from '../utils/calculations';
-import { formatWeeklyMinutesWhatsApp } from '../utils/portalHelpers';
+import {
+  DOCS_TO_SEND_STATUSES,
+  formatWeeklyMinutesWhatsApp,
+  loadCustomBanks,
+  saveCustomBank,
+  STANDARD_BANKS,
+} from '../utils/portalHelpers';
 import { exportWeeklyMinutesPdf } from '../utils/pdfExport';
 import { TEAM_ROSTER } from '../data/initialWorkbook';
 import { StatusLabel } from './StatusText';
@@ -52,7 +64,8 @@ interface WeeklyWorkspaceViewProps {
   onDeleteComment: (commentId: string) => Promise<void> | void;
 }
 
-type SubViewMode = 'minute' | 'dashboard' | 'monthly-special';
+type SubViewMode = 'minute' | 'dashboard' | 'monthly-special' | 'report';
+type DashboardSectionFilter = 'all' | 'logistics' | 'documentation' | 'finance';
 
 const CHALLENGE_CODES: ChallengeCode[] = ['BL', 'DOC', 'BNK', 'SHP', 'CUS', 'INT', 'EXT', ''];
 
@@ -83,12 +96,23 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
   );
 
   const [subView, setSubView] = useState<SubViewMode>('minute');
+  const [dashboardSection, setDashboardSection] = useState<DashboardSectionFilter>('all');
   const [chatOpen, setChatOpen] = useState(true);
   const [draftWeek, setDraftWeek] = useState<WeeklyEntry>(currentWeekSource);
   const [isDirty, setIsDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
   const [waCopied, setWaCopied] = useState(false);
+
+  // Custom bank manager for G. Payment Status
+  const [customBanks, setCustomBanks] = useState<string[]>(() => loadCustomBanks());
+  const [editingBankKey, setEditingBankKey] = useState<string | null>(null);
+  const [customBankInput, setCustomBankInput] = useState('');
+
+  const availableBanks = useMemo(() => {
+    const merged = [...STANDARD_BANKS, ...customBanks];
+    return Array.from(new Set(merged));
+  }, [customBanks]);
 
   const openChatCount = useMemo(
     () => comments.filter((c) => c.weekId === draftWeek.id && !c.resolved).length,
@@ -242,6 +266,8 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
       ? `DBC/LOG/MM/WK-W${String(draftWeek.weekNo).padStart(2, '0')}`
       : subView === 'dashboard'
       ? `DBC/LOG/MM/WD-W${String(draftWeek.weekNo).padStart(2, '0')}`
+      : subView === 'report'
+      ? `DBC/LOG/MM/WR-W${String(draftWeek.weekNo).padStart(2, '0')}`
       : `DBC/LOG/MM/MS-${draftMonth.shortLabel.toUpperCase()}`;
 
   return (
@@ -349,6 +375,18 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
               }`}
             >
               3. Monthly Special ({currentMonthSource.shortLabel})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubView('report')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                subView === 'report'
+                  ? 'bg-[var(--brand)] text-white'
+                  : 'text-[var(--muted)] hover:bg-[var(--soft)]'
+              }`}
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              4. Weekly Report (Together)
             </button>
           </div>
         </div>
@@ -1165,7 +1203,47 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
       {/* SUBVIEW 2: WEEKLY OPERATIONAL DASHBOARD (A–H) */}
       {subView === 'dashboard' && (
         <div className="space-y-5">
+          {/* Team Section Switcher Bar */}
+          <div className="bg-[var(--surface)] border border-[var(--line)] rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: 'All Sections (A–H)', icon: null },
+                  { id: 'logistics', label: 'Logistics Team (A–C)', icon: <Truck className="w-3.5 h-3.5" /> },
+                  { id: 'documentation', label: 'Documentation Team (D–F)', icon: <Ship className="w-3.5 h-3.5" /> },
+                  { id: 'finance', label: 'Payments & Costs (G–H)', icon: <Wallet className="w-3.5 h-3.5" /> },
+                ] as const
+              ).map((tab) => {
+                const active = dashboardSection === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setDashboardSection(tab.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-[var(--brand)] text-white'
+                        : 'bg-[var(--soft)] text-[var(--muted)] hover:text-[var(--fg)] hover:bg-[var(--line)]'
+                    }`}
+                  >
+                    {tab.icon}
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={() => setSubView('report')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--brand)]/40 bg-[var(--brand-t)] text-[var(--brand-fg)] text-xs font-bold hover:bg-[var(--brand-t2)] whitespace-nowrap transition-colors"
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              View Combined Report (A–H Together)
+            </button>
+          </div>
+
           {/* LOGISTICS TEAM: A, B, C */}
+          {(dashboardSection === 'all' || dashboardSection === 'logistics') && (
           <div className="bg-[var(--surface)] border border-[var(--line)] rounded-xl p-5 space-y-5">
             <div className="border-b border-[var(--line)] pb-3 flex items-center justify-between">
               <div>
@@ -1450,8 +1528,10 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
               </div>
             </div>
           </div>
+          )}
 
           {/* DOCUMENTATION TEAM: D, E, F */}
+          {(dashboardSection === 'all' || dashboardSection === 'documentation') && (
           <div className="bg-[var(--surface)] border border-[var(--line)] rounded-xl p-5 space-y-5">
             <div className="border-b border-[var(--line)] pb-3 flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -1741,83 +1821,108 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
                   <Plus className="w-3.5 h-3.5" /> Add Doc
                 </button>
               </div>
-              {draftWeek.docsToSend.map((row, idx) => (
-                <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-                  <input
-                    type="text"
-                    value={row.lastWeekPlan}
-                    onChange={(e) =>
-                      updateWeekDraft((w) => {
-                        const next = [...w.docsToSend];
-                        next[idx] = { ...next[idx], lastWeekPlan: e.target.value };
-                        return { ...w, docsToSend: next };
-                      })
-                    }
-                    placeholder="Last week plan"
-                    className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
-                  />
-                  <input
-                    type="text"
-                    value={row.sentDate}
-                    onChange={(e) =>
-                      updateWeekDraft((w) => {
-                        const next = [...w.docsToSend];
-                        next[idx] = { ...next[idx], sentDate: e.target.value };
-                        return { ...w, docsToSend: next };
-                      })
-                    }
-                    placeholder="Sent date / doc"
-                    className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
-                  />
-                  <input
-                    type="text"
-                    value={row.nextWeekPlan}
-                    onChange={(e) =>
-                      updateWeekDraft((w) => {
-                        const next = [...w.docsToSend];
-                        next[idx] = { ...next[idx], nextWeekPlan: e.target.value };
-                        return { ...w, docsToSend: next };
-                      })
-                    }
-                    placeholder="Next week plan"
-                    className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
-                  />
-                  <div className="sm:col-span-3 flex items-center gap-1">
+              {draftWeek.docsToSend.length > 0 && (
+                <div className="hidden sm:grid sm:grid-cols-12 gap-2 px-1 text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--faint)]">
+                  <span className="col-span-3">Last Week Plan</span>
+                  <span className="col-span-2">Sent Date / Doc</span>
+                  <span className="col-span-3">Next Week Plan</span>
+                  <span className="col-span-4">Status</span>
+                </div>
+              )}
+              {draftWeek.docsToSend.map((row, idx) => {
+                const hasCustomStatus =
+                  row.status.trim() !== '' &&
+                  !(DOCS_TO_SEND_STATUSES as readonly string[]).includes(row.status);
+                return (
+                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
                     <input
                       type="text"
-                      value={row.status}
+                      value={row.lastWeekPlan}
                       onChange={(e) =>
                         updateWeekDraft((w) => {
                           const next = [...w.docsToSend];
-                          next[idx] = { ...next[idx], status: e.target.value };
+                          next[idx] = { ...next[idx], lastWeekPlan: e.target.value };
                           return { ...w, docsToSend: next };
                         })
                       }
-                      placeholder="Status"
-                      className="w-full px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
+                      placeholder="Last week plan"
+                      className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
                     />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateWeekDraft((w) => ({
-                          ...w,
-                          docsToSend: w.docsToSend.filter((_, i) => i !== idx),
-                        }))
+                    <input
+                      type="text"
+                      value={row.sentDate}
+                      onChange={(e) =>
+                        updateWeekDraft((w) => {
+                          const next = [...w.docsToSend];
+                          next[idx] = { ...next[idx], sentDate: e.target.value };
+                          return { ...w, docsToSend: next };
+                        })
                       }
-                      className="p-1.5 text-[var(--faint)] hover:text-[var(--bad)]"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                      placeholder="Sent date / doc"
+                      className="sm:col-span-2 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={row.nextWeekPlan}
+                      onChange={(e) =>
+                        updateWeekDraft((w) => {
+                          const next = [...w.docsToSend];
+                          next[idx] = { ...next[idx], nextWeekPlan: e.target.value };
+                          return { ...w, docsToSend: next };
+                        })
+                      }
+                      placeholder="Next week plan"
+                      className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
+                    />
+                    <div className="sm:col-span-4 flex items-center gap-1.5">
+                      <select
+                        value={row.status}
+                        onChange={(e) =>
+                          updateWeekDraft((w) => {
+                            const next = [...w.docsToSend];
+                            next[idx] = { ...next[idx], status: e.target.value };
+                            return { ...w, docsToSend: next };
+                          })
+                        }
+                        aria-label="Document sending status"
+                        className="w-full min-w-0 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg text-[var(--fg)]"
+                      >
+                        <option value="">Select status...</option>
+                        {DOCS_TO_SEND_STATUSES.map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                        {hasCustomStatus && (
+                          <option value={row.status}>{row.status}</option>
+                        )}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateWeekDraft((w) => ({
+                            ...w,
+                            docsToSend: w.docsToSend.filter((_, i) => i !== idx),
+                          }))
+                        }
+                        className="p-1.5 text-[var(--faint)] hover:text-[var(--bad)] shrink-0"
+                        aria-label="Remove document row"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
+          )}
 
           {/* G. PAYMENT STATUS & H. COST */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {(dashboardSection === 'all' || dashboardSection === 'finance') && (
+          <div className={`grid grid-cols-1 ${chatOpen && dashboardSection === 'all' ? '' : 'xl:grid-cols-2'} gap-4`}>
             <div className="bg-[var(--surface)] border border-[var(--line)] rounded-xl p-5 space-y-4">
-              <div className="flex items-center justify-between border-b border-[var(--line)] pb-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-2">
                 <h3 className="text-sm font-bold text-[var(--fg)]">G. Payment Status (USD)</h3>
                 <span className="text-xs font-mono-nums text-[var(--muted)]">
                   Paid {formatMoneyFull(liveSummary.paidTotal)} · Overdue {formatMoneyFull(liveSummary.overdueTotal)}
@@ -1850,58 +1955,152 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
                       <Plus className="w-3 h-3" /> Add
                     </button>
                   </div>
-                  {draftWeek[field].map((row, idx) => (
-                    <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
-                      <input
-                        type="text"
-                        value={row.bankOrBuyer}
-                        onChange={(e) =>
-                          updateWeekDraft((w) => {
-                            const next = [...w[field]];
-                            next[idx] = { ...next[idx], bankOrBuyer: e.target.value };
-                            return { ...w, [field]: next };
-                          })
-                        }
-                        placeholder="Bank / Buyer"
-                        className="col-span-6 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md"
-                      />
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={row.amount ?? ''}
-                        onChange={(e) =>
-                          updateWeekDraft((w) => {
-                            const next = [...w[field]];
-                            next[idx] = {
-                              ...next[idx],
-                              amount: e.target.value === '' ? null : Number(e.target.value),
-                            };
-                            return { ...w, [field]: next };
-                          })
-                        }
-                        placeholder="Amount USD"
-                        className="col-span-5 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md font-mono-nums"
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateWeekDraft((w) => ({
-                            ...w,
-                            [field]: w[field].filter((_, i) => i !== idx),
-                          }))
-                        }
-                        className="col-span-1 p-1 text-[var(--faint)] hover:text-[var(--bad)]"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                  {draftWeek[field].map((row, idx) => {
+                    const rowKey = `${field}-${idx}`;
+                    const isEditingCustom = editingBankKey === rowKey;
+                    const currentBank = row.bankOrBuyer;
+                    const hasCustomOption =
+                      currentBank.trim() !== '' &&
+                      !availableBanks.some((b) => b.toLowerCase() === currentBank.trim().toLowerCase());
+
+                    return (
+                      <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                        <div className="col-span-7 flex items-center gap-1 min-w-0">
+                          {isEditingCustom ? (
+                            <>
+                              <input
+                                type="text"
+                                value={customBankInput}
+                                onChange={(e) => setCustomBankInput(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    const clean = customBankInput.trim();
+                                    if (clean) {
+                                      setCustomBanks(saveCustomBank(clean));
+                                      updateWeekDraft((w) => {
+                                        const next = [...w[field]];
+                                        next[idx] = { ...next[idx], bankOrBuyer: clean };
+                                        return { ...w, [field]: next };
+                                      });
+                                    }
+                                    setEditingBankKey(null);
+                                    setCustomBankInput('');
+                                  }
+                                }}
+                                placeholder="Enter bank or buyer name"
+                                autoFocus
+                                className="w-full min-w-0 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--brand)] rounded-md text-[var(--fg)]"
+                              />
+                              <button
+                                type="button"
+                                title="Save bank to dropdown"
+                                onClick={() => {
+                                  const clean = customBankInput.trim();
+                                  if (clean) {
+                                    setCustomBanks(saveCustomBank(clean));
+                                    updateWeekDraft((w) => {
+                                      const next = [...w[field]];
+                                      next[idx] = { ...next[idx], bankOrBuyer: clean };
+                                      return { ...w, [field]: next };
+                                    });
+                                  }
+                                  setEditingBankKey(null);
+                                  setCustomBankInput('');
+                                }}
+                                className="p-1.5 rounded-md bg-[var(--brand)] text-white hover:bg-[var(--brand-d)] shrink-0"
+                              >
+                                <Check className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Cancel"
+                                onClick={() => {
+                                  setEditingBankKey(null);
+                                  setCustomBankInput('');
+                                }}
+                                className="p-1.5 rounded-md bg-[var(--soft)] text-[var(--muted)] hover:text-[var(--fg)] shrink-0"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <select
+                                value={currentBank}
+                                onChange={(e) =>
+                                  updateWeekDraft((w) => {
+                                    const next = [...w[field]];
+                                    next[idx] = { ...next[idx], bankOrBuyer: e.target.value };
+                                    return { ...w, [field]: next };
+                                  })
+                                }
+                                aria-label="Select Bank"
+                                className="w-full min-w-0 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md text-[var(--fg)]"
+                              >
+                                <option value="">Select bank...</option>
+                                {availableBanks.map((bank) => (
+                                  <option key={bank} value={bank}>
+                                    {bank}
+                                  </option>
+                                ))}
+                                {hasCustomOption && (
+                                  <option value={currentBank}>{currentBank}</option>
+                                )}
+                              </select>
+                              <button
+                                type="button"
+                                title="Add or write custom bank not listed"
+                                aria-label="Add or edit bank name"
+                                onClick={() => {
+                                  setEditingBankKey(rowKey);
+                                  setCustomBankInput(currentBank || '');
+                                }}
+                                className="p-1.5 rounded-md border border-[var(--line)] bg-[var(--soft)] text-[var(--muted)] hover:text-[var(--brand-fg)] hover:border-[var(--brand)] shrink-0"
+                              >
+                                <Pencil className="w-3 h-3" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={row.amount ?? ''}
+                          onChange={(e) =>
+                            updateWeekDraft((w) => {
+                              const next = [...w[field]];
+                              next[idx] = {
+                                ...next[idx],
+                                amount: e.target.value === '' ? null : Number(e.target.value),
+                              };
+                              return { ...w, [field]: next };
+                            })
+                          }
+                          placeholder="Amount USD"
+                          className="col-span-4 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md font-mono-nums text-right"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateWeekDraft((w) => ({
+                              ...w,
+                              [field]: w[field].filter((_, i) => i !== idx),
+                            }))
+                          }
+                          className="col-span-1 p-1 text-[var(--faint)] hover:text-[var(--bad)] justify-self-end"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               ))}
             </div>
 
             <div className="bg-[var(--surface)] border border-[var(--line)] rounded-xl p-5 space-y-3">
-              <div className="flex items-center justify-between border-b border-[var(--line)] pb-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-2">
                 <h3 className="text-sm font-bold text-[var(--fg)]">H. Logistics &amp; Carrier Costs</h3>
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-mono-nums font-semibold text-[var(--fg)]">
@@ -1929,8 +2128,18 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
                 <p className="text-xs text-[var(--faint)] py-4">No carrier or handling costs logged this week.</p>
               ) : (
                 <div className="space-y-2">
+                  <div className="hidden sm:grid sm:grid-cols-[96px_minmax(100px,1fr)_minmax(120px,1.2fr)_135px_28px] gap-2 px-1 text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--faint)]">
+                    <span>Date</span>
+                    <span>Contract</span>
+                    <span>Category</span>
+                    <span className="text-right">Amount (Birr)</span>
+                    <span />
+                  </div>
                   {draftWeek.costs.map((row, idx) => (
-                    <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                    <div
+                      key={idx}
+                      className="grid grid-cols-1 sm:grid-cols-[96px_minmax(100px,1fr)_minmax(120px,1.2fr)_135px_28px] gap-2 items-center bg-[var(--bg)]/50 sm:bg-transparent p-2 sm:p-0 rounded-lg border sm:border-0 border-[var(--line)]"
+                    >
                       <input
                         type="text"
                         value={row.date}
@@ -1942,7 +2151,7 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
                           })
                         }
                         placeholder="Date"
-                        className="col-span-3 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md"
+                        className="w-full px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md"
                       />
                       <input
                         type="text"
@@ -1955,7 +2164,7 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
                           })
                         }
                         placeholder="Contract"
-                        className="col-span-3 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md"
+                        className="w-full px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md mono"
                       />
                       <input
                         type="text"
@@ -1968,7 +2177,7 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
                           })
                         }
                         placeholder="Category"
-                        className="col-span-3 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md"
+                        className="w-full px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md"
                       />
                       <input
                         type="number"
@@ -1985,7 +2194,7 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
                           })
                         }
                         placeholder="Amount"
-                        className="col-span-2 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md font-mono-nums"
+                        className="w-full min-w-[115px] px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md font-mono-nums font-semibold text-right text-[var(--fg)]"
                       />
                       <button
                         type="button"
@@ -1995,12 +2204,476 @@ export const WeeklyWorkspaceView: React.FC<WeeklyWorkspaceViewProps> = ({
                             costs: w.costs.filter((_, i) => i !== idx),
                           }))
                         }
-                        className="col-span-1 p-1 text-[var(--faint)] hover:text-[var(--bad)]"
+                        className="p-1 text-[var(--faint)] hover:text-[var(--bad)] justify-self-end"
+                        aria-label="Remove cost row"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+          </div>
+          )}
+        </div>
+      )}
+
+      {/* SUBVIEW 4: COMBINED WEEKLY REPORT VIEW (LOGISTICS + DOCUMENTATION TOGETHER) */}
+      {subView === 'report' && (
+        <div className="space-y-5">
+          {/* Report Overview Banner */}
+          <div className="bg-[var(--surface)] border border-[var(--line)] rounded-xl p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--brand-fg)]">
+                  Combined Weekly Report Template
+                </span>
+                <span className="text-xs text-[var(--faint)]">·</span>
+                <span className="text-xs font-mono-nums text-[var(--muted)]">
+                  {draftWeek.meetingDate} ({draftWeek.weekRange})
+                </span>
+              </div>
+              <h3 className="text-lg font-extrabold text-[var(--fg)] mt-0.5">
+                Week {draftWeek.weekNo} — Logistics &amp; Documentation Together
+              </h3>
+              <p className="text-xs text-[var(--muted)] mt-0.5">
+                Clean side-by-side summary of everything filled by Logistics (A–C), Documentation (D–F), and Finance (G–H).
+              </p>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 shrink-0">
+              <div className="px-3 py-2 rounded-lg bg-[var(--bg)] border border-[var(--line)]">
+                <div className="text-[10px] font-bold uppercase text-[var(--faint)]">Containers</div>
+                <div className="text-sm font-extrabold text-[var(--fg)] font-mono-nums">
+                  {liveSummary.containersLoaded ?? 0}
+                </div>
+              </div>
+              <div className="px-3 py-2 rounded-lg bg-[var(--bg)] border border-[var(--line)]">
+                <div className="text-[10px] font-bold uppercase text-[var(--faint)]">Paid (USD)</div>
+                <div className="text-sm font-extrabold text-[var(--good)] font-mono-nums">
+                  {formatMoneyFull(liveSummary.paidTotal)}
+                </div>
+              </div>
+              <div className="px-3 py-2 rounded-lg bg-[var(--bg)] border border-[var(--line)]">
+                <div className="text-[10px] font-bold uppercase text-[var(--faint)]">Overdue</div>
+                <div className="text-sm font-extrabold text-[var(--bad)] font-mono-nums">
+                  {formatMoneyFull(liveSummary.overdueTotal)}
+                </div>
+              </div>
+              <div className="px-3 py-2 rounded-lg bg-[var(--bg)] border border-[var(--line)]">
+                <div className="text-[10px] font-bold uppercase text-[var(--faint)]">Costs (Birr)</div>
+                <div className="text-sm font-extrabold text-[var(--fg)] font-mono-nums">
+                  {formatMoneyFull(liveSummary.costTotal, '')}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 2-Column Side-by-Side Logistics (Left) & Documentation (Right) */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+            {/* LEFT COLUMN: LOGISTICS TEAM FILLED DATA */}
+            <div className="bg-[var(--surface)] border border-[var(--line)] rounded-xl p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--line)] pb-3">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-lg bg-[var(--brand-t)] text-[var(--brand-fg)] flex items-center justify-center">
+                    <Truck className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-extrabold text-[var(--fg)]">
+                      Logistics Team Filled Data (A–C)
+                    </h4>
+                    <p className="text-[11px] text-[var(--muted)]">Rhobot · Bereket · Chaltu</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDashboardSection('logistics');
+                    setSubView('dashboard');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--soft)] border border-[var(--line)] text-xs font-semibold text-[var(--fg)] hover:border-[var(--brand)]"
+                >
+                  <Pencil className="w-3 h-3" /> Edit A–C
+                </button>
+              </div>
+
+              {/* A. Last Week Shipment */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-[var(--fg)]">
+                  <span>A. Last Week Shipment ({draftWeek.shipments.length})</span>
+                  <span className="font-mono-nums text-[var(--brand-fg)]">
+                    {liveSummary.containersLoaded ?? 0} containers
+                  </span>
+                </div>
+                {draftWeek.shipments.length === 0 ? (
+                  <p className="text-xs text-[var(--faint)] bg-[var(--bg)] rounded-lg px-3 py-2 border border-dashed border-[var(--line)]">
+                    No shipments filled for this week.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto border border-[var(--line)] rounded-lg">
+                    <table className="w-full text-xs border-collapse">
+                      <thead className="bg-[var(--bg)] text-[10px] uppercase tracking-[0.06em] text-[var(--faint)]">
+                        <tr>
+                          <th className="text-left px-2.5 py-1.5">Contract</th>
+                          <th className="text-left px-2.5 py-1.5">Buyer</th>
+                          <th className="text-left px-2.5 py-1.5">Cert</th>
+                          <th className="text-right px-2.5 py-1.5">Cont.</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--line)]">
+                        {draftWeek.shipments.map((s, i) => (
+                          <tr key={i}>
+                            <td className="px-2.5 py-1.5 font-semibold mono text-[var(--fg)]">
+                              {s.contractNo || '—'}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-[var(--muted)]">{s.buyer || '—'}</td>
+                            <td className="px-2.5 py-1.5 text-[var(--muted)]">{s.certNo || '—'}</td>
+                            <td className="px-2.5 py-1.5 text-right font-mono-nums font-bold text-[var(--fg)]">
+                              {s.containers ?? '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* B. Load Train */}
+              <div className="space-y-2 pt-2 border-t border-[var(--line)]">
+                <div className="text-xs font-bold text-[var(--fg)]">
+                  B. Load Train ({draftWeek.loadTrain.length})
+                </div>
+                {draftWeek.loadTrain.length === 0 ? (
+                  <p className="text-xs text-[var(--faint)] bg-[var(--bg)] rounded-lg px-3 py-2 border border-dashed border-[var(--line)]">
+                    No train loading entries.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {draftWeek.loadTrain.map((t, i) => (
+                      <div
+                        key={i}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg)] border border-[var(--line)] text-xs"
+                      >
+                        <div>
+                          <span className="font-semibold mono text-[var(--fg)]">{t.contractNo || '—'}</span>
+                          {t.buyer && <span className="text-[var(--muted)]"> · {t.buyer}</span>}
+                        </div>
+                        <span className="font-mono-nums font-semibold text-[var(--fg)]">
+                          {t.containers ?? 0} cont.{t.trainDate ? ` · ${t.trainDate}` : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* C. Last Week Clue */}
+              <div className="space-y-2 pt-2 border-t border-[var(--line)]">
+                <div className="text-xs font-bold text-[var(--fg)]">
+                  C. Last Week Clue ({draftWeek.lastWeekClue.length})
+                </div>
+                {draftWeek.lastWeekClue.length === 0 ? (
+                  <p className="text-xs text-[var(--faint)] bg-[var(--bg)] rounded-lg px-3 py-2 border border-dashed border-[var(--line)]">
+                    No upcoming clues logged.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {draftWeek.lastWeekClue.map((c, i) => (
+                      <div
+                        key={i}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg)] border border-[var(--line)] text-xs"
+                      >
+                        <div>
+                          <span className="font-semibold mono text-[var(--fg)]">{c.contractNo || '—'}</span>
+                          {c.buyer && <span className="text-[var(--muted)]"> · {c.buyer}</span>}
+                        </div>
+                        <span className="text-[11px] text-[var(--muted)]">
+                          {[c.certNo, c.remark].filter(Boolean).join(' · ') || 'Upcoming'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* RIGHT COLUMN: DOCUMENTATION TEAM FILLED DATA */}
+            <div className="bg-[var(--surface)] border border-[var(--line)] rounded-xl p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--line)] pb-3">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-lg bg-[var(--brand-t)] text-[var(--brand-fg)] flex items-center justify-center">
+                    <Ship className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-extrabold text-[var(--fg)]">
+                      Documentation Team Filled Data (D–F)
+                    </h4>
+                    <p className="text-[11px] text-[var(--muted)]">Bontu · George</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDashboardSection('documentation');
+                    setSubView('dashboard');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--soft)] border border-[var(--line)] text-xs font-semibold text-[var(--fg)] hover:border-[var(--brand)]"
+                >
+                  <Pencil className="w-3 h-3" /> Edit D–F
+                </button>
+              </div>
+
+              {/* D. Vessel Loaded & Planned */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <div className="text-xs font-bold text-[var(--fg)]">
+                    D1. Vessel Loaded ({draftWeek.vesselsLoaded.length})
+                  </div>
+                  {draftWeek.vesselsLoaded.length === 0 ? (
+                    <p className="text-[11px] text-[var(--faint)] bg-[var(--bg)] rounded-lg px-2.5 py-2 border border-dashed border-[var(--line)]">
+                      None logged
+                    </p>
+                  ) : (
+                    draftWeek.vesselsLoaded.map((v, i) => (
+                      <div key={i} className="px-2.5 py-1.5 rounded-lg bg-[var(--bg)] border border-[var(--line)] text-xs">
+                        <div className="font-semibold mono text-[var(--fg)]">{v.contract || '—'}</div>
+                        <div className="text-[11px] text-[var(--muted)]">
+                          {[v.dateLoaded, v.remark].filter(Boolean).join(' · ') || 'Loaded'}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  <div className="text-xs font-bold text-[var(--fg)]">
+                    D2. Vessel Planned ({draftWeek.vesselsPlanned.length})
+                  </div>
+                  {draftWeek.vesselsPlanned.length === 0 ? (
+                    <p className="text-[11px] text-[var(--faint)] bg-[var(--bg)] rounded-lg px-2.5 py-2 border border-dashed border-[var(--line)]">
+                      None logged
+                    </p>
+                  ) : (
+                    draftWeek.vesselsPlanned.map((v, i) => (
+                      <div key={i} className="px-2.5 py-1.5 rounded-lg bg-[var(--bg)] border border-[var(--line)] text-xs">
+                        <div className="font-semibold mono text-[var(--fg)]">{v.shipment || '—'}</div>
+                        <div className="text-[11px] text-[var(--muted)]">
+                          {[v.plannedDate, v.remark].filter(Boolean).join(' · ') || 'Planned'}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* E. Docs Waiting */}
+              <div className="space-y-2 pt-2 border-t border-[var(--line)]">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-[var(--fg)]">E. Docs Waiting</span>
+                  <span className="text-[11px] font-mono-nums text-[var(--muted)]">
+                    B/L Corrections Raised (Rule of 3):{' '}
+                    <strong className="text-[var(--fg)]">{draftWeek.blCorrectionsRaised ?? 0}</strong>
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {(
+                    [
+                      ['icoAnnexQuality', 'ICO / Annex / Quality'],
+                      ['originalBl', 'Original B/L'],
+                      ['blCorrection', 'B/L Correction'],
+                      ['draftBl', 'Draft B/L'],
+                    ] as const
+                  ).map(([field, label]) => {
+                    const items = draftWeek.docsWaiting[field].filter((s) => s.trim() !== '');
+                    return (
+                      <div key={field} className="p-2.5 rounded-lg bg-[var(--bg)] border border-[var(--line)] space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] font-bold text-[var(--fg)]">
+                          <span>{label}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--line)] font-mono-nums">
+                            {items.length}
+                          </span>
+                        </div>
+                        {items.length === 0 ? (
+                          <span className="block text-[11px] text-[var(--faint)]">None waiting</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            {items.map((c, idx) => (
+                              <span
+                                key={idx}
+                                className="px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--line)] text-[11px] mono font-semibold text-[var(--fg)]"
+                              >
+                                {c}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* F. Docs To Be Sent */}
+              <div className="space-y-2 pt-2 border-t border-[var(--line)]">
+                <div className="text-xs font-bold text-[var(--fg)]">
+                  F. Docs To Be Sent ({draftWeek.docsToSend.length})
+                </div>
+                {draftWeek.docsToSend.length === 0 ? (
+                  <p className="text-xs text-[var(--faint)] bg-[var(--bg)] rounded-lg px-3 py-2 border border-dashed border-[var(--line)]">
+                    No document dispatch items logged.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto border border-[var(--line)] rounded-lg">
+                    <table className="w-full text-xs border-collapse">
+                      <thead className="bg-[var(--bg)] text-[10px] uppercase tracking-[0.06em] text-[var(--faint)]">
+                        <tr>
+                          <th className="text-left px-2.5 py-1.5">Last Plan</th>
+                          <th className="text-left px-2.5 py-1.5">Sent</th>
+                          <th className="text-left px-2.5 py-1.5">Next Plan</th>
+                          <th className="text-left px-2.5 py-1.5">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--line)]">
+                        {draftWeek.docsToSend.map((d, i) => (
+                          <tr key={i}>
+                            <td className="px-2.5 py-1.5 mono font-medium text-[var(--fg)]">
+                              {d.lastWeekPlan || '—'}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-[var(--muted)]">{d.sentDate || '—'}</td>
+                            <td className="px-2.5 py-1.5 mono text-[var(--fg)]">{d.nextWeekPlan || '—'}</td>
+                            <td className="px-2.5 py-1.5">
+                              {d.status ? (
+                                <span className="inline-block px-2 py-0.5 rounded-full bg-[var(--brand-t)] text-[var(--brand-fg)] text-[11px] font-semibold">
+                                  {d.status}
+                                </span>
+                              ) : (
+                                <span className="text-[var(--faint)]">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* BOTTOM: PAYMENTS (G) & CARRIER COSTS (H) + MEETING NOTES SUMMARY */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="bg-[var(--surface)] border border-[var(--line)] rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between border-b border-[var(--line)] pb-2">
+                <h4 className="text-sm font-extrabold text-[var(--fg)]">G. Payment Status (USD)</h4>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDashboardSection('finance');
+                    setSubView('dashboard');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--soft)] border border-[var(--line)] text-xs font-semibold text-[var(--fg)] hover:border-[var(--brand)]"
+                >
+                  <Pencil className="w-3 h-3" /> Edit G
+                </button>
+              </div>
+              <div className="space-y-2 text-xs">
+                {(
+                  [
+                    ['paymentsPaid', 'Paid', 'var(--good)'],
+                    ['paymentsWaiting', 'Waiting Collection', 'var(--warn)'],
+                    ['paymentsOverdue', 'Overdue', 'var(--bad)'],
+                  ] as const
+                ).map(([field, label, color]) => (
+                  <div key={field} className="space-y-1">
+                    <div className="font-bold" style={{ color }}>
+                      {label} ({draftWeek[field].length})
+                    </div>
+                    {draftWeek[field].length === 0 ? (
+                      <div className="text-[11px] text-[var(--faint)]">None</div>
+                    ) : (
+                      draftWeek[field].map((p, idx) => (
+                        <div
+                          key={idx}
+                          className="flex items-center justify-between px-2.5 py-1 rounded bg-[var(--bg)] border border-[var(--line)]"
+                        >
+                          <span className="font-medium text-[var(--fg)]">{p.bankOrBuyer || 'Unspecified'}</span>
+                          <span className="font-mono-nums font-bold text-[var(--fg)]">
+                            {p.amount !== null ? formatMoneyFull(p.amount) : '—'}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="bg-[var(--surface)] border border-[var(--line)] rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between border-b border-[var(--line)] pb-2">
+                <div>
+                  <h4 className="text-sm font-extrabold text-[var(--fg)]">H. Logistics &amp; Carrier Costs</h4>
+                  <p className="text-[11px] font-mono-nums text-[var(--muted)]">
+                    Total: {formatMoneyFull(liveSummary.costTotal, '')} Birr
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDashboardSection('finance');
+                    setSubView('dashboard');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--soft)] border border-[var(--line)] text-xs font-semibold text-[var(--fg)] hover:border-[var(--brand)]"
+                >
+                  <Pencil className="w-3 h-3" /> Edit H
+                </button>
+              </div>
+              {draftWeek.costs.length === 0 ? (
+                <p className="text-xs text-[var(--faint)] py-3">No carrier costs logged this week.</p>
+              ) : (
+                <div className="overflow-x-auto border border-[var(--line)] rounded-lg">
+                  <table className="w-full text-xs border-collapse">
+                    <thead className="bg-[var(--bg)] text-[10px] uppercase tracking-[0.06em] text-[var(--faint)]">
+                      <tr>
+                        <th className="text-left px-2.5 py-1.5">Date</th>
+                        <th className="text-left px-2.5 py-1.5">Contract</th>
+                        <th className="text-left px-2.5 py-1.5">Category</th>
+                        <th className="text-right px-2.5 py-1.5">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--line)]">
+                      {draftWeek.costs.map((c, idx) => (
+                        <tr key={idx}>
+                          <td className="px-2.5 py-1.5 text-[var(--muted)]">{c.date || '—'}</td>
+                          <td className="px-2.5 py-1.5 mono font-semibold text-[var(--fg)]">
+                            {c.contractNo || '—'}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-[var(--fg)]">{c.category || '—'}</td>
+                          <td className="px-2.5 py-1.5 text-right font-mono-nums font-bold text-[var(--fg)]">
+                            {c.amount !== null ? `${formatMoneyFull(c.amount, '')} ${c.currency || 'Birr'}` : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {(draftWeek.challenges.length > 0 || draftWeek.escalations.length > 0) && (
+                <div className="pt-2 border-t border-[var(--line)] space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-bold text-[var(--fg)]">
+                    <span>Meeting Notes &amp; Escalations</span>
+                    <button
+                      type="button"
+                      onClick={() => setSubView('minute')}
+                      className="text-[11px] font-semibold text-[var(--brand-fg)] hover:underline"
+                    >
+                      Open Minutes →
+                    </button>
+                  </div>
+                  <p className="text-xs text-[var(--muted)]">
+                    {draftWeek.challenges.length} challenge(s) · {draftWeek.escalations.length} escalation(s) · Chair:{' '}
+                    {draftWeek.chair || 'Emnet Girma'}
+                  </p>
                 </div>
               )}
             </div>

@@ -17,6 +17,7 @@ import {
   defaultActiveWeekId,
   DOC_TYPE_TO_GROUP,
   DOC_TYPES,
+  DOCS_TO_SEND_STATUSES,
   docMetaKey,
   DocTypeLabel,
   extractDocTasks,
@@ -1037,98 +1038,121 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
             })}
           </div>
 
-          {/* F. Docs To Be Sent */}
-          <div className="space-y-2 pt-3 border-t border-[var(--line)]">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[var(--fg)]">F. Docs To Be Sent</span>
-              <button
-                type="button"
-                disabled={opsDraft.docsToSend.length >= 25}
-                onClick={() =>
-                  updateOpsDraft((w) => ({
-                    ...w,
-                    docsToSend: [
-                      ...w.docsToSend,
-                      { lastWeekPlan: '', sentDate: '', nextWeekPlan: '', status: '' },
-                    ],
-                  }))
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--soft)] border border-[var(--line)] text-xs font-medium text-[var(--fg)]"
-              >
-                <Plus className="w-3.5 h-3.5" /> Add Doc
-              </button>
-            </div>
-            {opsDraft.docsToSend.map((row, idx) => (
-              <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-                <input
-                  type="text"
-                  value={row.lastWeekPlan}
-                  onChange={(e) =>
-                    updateOpsDraft((w) => {
-                      const next = [...w.docsToSend];
-                      next[idx] = { ...next[idx], lastWeekPlan: e.target.value };
-                      return { ...w, docsToSend: next };
-                    })
+            {/* F. Docs To Be Sent */}
+            <div className="space-y-2 pt-3 border-t border-[var(--line)]">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[var(--fg)]">F. Docs To Be Sent</span>
+                <button
+                  type="button"
+                  disabled={opsDraft.docsToSend.length >= 25}
+                  onClick={() =>
+                    updateOpsDraft((w) => ({
+                      ...w,
+                      docsToSend: [
+                        ...w.docsToSend,
+                        { lastWeekPlan: '', sentDate: '', nextWeekPlan: '', status: '' },
+                      ],
+                    }))
                   }
-                  placeholder="Last week plan"
-                  className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
-                />
-                <input
-                  type="text"
-                  value={row.sentDate}
-                  onChange={(e) =>
-                    updateOpsDraft((w) => {
-                      const next = [...w.docsToSend];
-                      next[idx] = { ...next[idx], sentDate: e.target.value };
-                      return { ...w, docsToSend: next };
-                    })
-                  }
-                  placeholder="Sent date / doc"
-                  className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
-                />
-                <input
-                  type="text"
-                  value={row.nextWeekPlan}
-                  onChange={(e) =>
-                    updateOpsDraft((w) => {
-                      const next = [...w.docsToSend];
-                      next[idx] = { ...next[idx], nextWeekPlan: e.target.value };
-                      return { ...w, docsToSend: next };
-                    })
-                  }
-                  placeholder="Next week plan"
-                  className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
-                />
-                <div className="sm:col-span-3 flex items-center gap-1">
-                  <input
-                    type="text"
-                    value={row.status}
-                    onChange={(e) =>
-                      updateOpsDraft((w) => {
-                        const next = [...w.docsToSend];
-                        next[idx] = { ...next[idx], status: e.target.value };
-                        return { ...w, docsToSend: next };
-                      })
-                    }
-                    placeholder="Status"
-                    className="w-full px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateOpsDraft((w) => ({
-                        ...w,
-                        docsToSend: w.docsToSend.filter((_, i) => i !== idx),
-                      }))
-                    }
-                    className="p-1.5 text-[var(--faint)] hover:text-[var(--bad)]"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--soft)] border border-[var(--line)] text-xs font-medium text-[var(--fg)]"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Doc
+                </button>
               </div>
-            ))}
-          </div>
+              {opsDraft.docsToSend.length > 0 && (
+                <div className="hidden lg:grid lg:grid-cols-12 gap-2 px-1 text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--faint)]">
+                  <span className="col-span-3">Last Week Plan</span>
+                  <span className="col-span-2">Sent Date / Doc</span>
+                  <span className="col-span-3">Next Week Plan</span>
+                  <span className="col-span-4">Status</span>
+                </div>
+              )}
+              {opsDraft.docsToSend.map((row, idx) => {
+                const hasCustomStatus =
+                  row.status.trim() !== '' &&
+                  !(DOCS_TO_SEND_STATUSES as readonly string[]).includes(row.status);
+                return (
+                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                    <input
+                      type="text"
+                      value={row.lastWeekPlan}
+                      onChange={(e) =>
+                        updateOpsDraft((w) => {
+                          const next = [...w.docsToSend];
+                          next[idx] = { ...next[idx], lastWeekPlan: e.target.value };
+                          return { ...w, docsToSend: next };
+                        })
+                      }
+                      placeholder="Last week plan"
+                      className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={row.sentDate}
+                      onChange={(e) =>
+                        updateOpsDraft((w) => {
+                          const next = [...w.docsToSend];
+                          next[idx] = { ...next[idx], sentDate: e.target.value };
+                          return { ...w, docsToSend: next };
+                        })
+                      }
+                      placeholder="Sent date / doc"
+                      className="sm:col-span-2 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={row.nextWeekPlan}
+                      onChange={(e) =>
+                        updateOpsDraft((w) => {
+                          const next = [...w.docsToSend];
+                          next[idx] = { ...next[idx], nextWeekPlan: e.target.value };
+                          return { ...w, docsToSend: next };
+                        })
+                      }
+                      placeholder="Next week plan"
+                      className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
+                    />
+                    <div className="sm:col-span-4 flex items-center gap-1.5">
+                      <select
+                        value={row.status}
+                        onChange={(e) =>
+                          updateOpsDraft((w) => {
+                            const next = [...w.docsToSend];
+                            next[idx] = { ...next[idx], status: e.target.value };
+                            return { ...w, docsToSend: next };
+                          })
+                        }
+                        aria-label="Document sending status"
+                        className="w-full min-w-0 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg text-[var(--fg)]"
+                      >
+                        <option value="">Select status...</option>
+                        {DOCS_TO_SEND_STATUSES.map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                        {hasCustomStatus && (
+                          <option value={row.status}>{row.status}</option>
+                        )}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateOpsDraft((w) => ({
+                            ...w,
+                            docsToSend: w.docsToSend.filter((_, i) => i !== idx),
+                          }))
+                        }
+                        className="p-1.5 text-[var(--faint)] hover:text-[var(--bad)] shrink-0"
+                        aria-label="Remove document row"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
         </div>
       )}
 
