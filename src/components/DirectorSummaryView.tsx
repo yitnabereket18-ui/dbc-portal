@@ -10,9 +10,13 @@ import {
   FileCode2,
   Lock,
   MessageSquare,
+  Moon,
+  Printer,
+  Sun,
   TrendingUp,
 } from 'lucide-react';
 import { DashboardComputation, formatMoneyM } from '../utils/calculations';
+import { computeWeeklyDeltas, formatCompactUsd } from '../utils/portalHelpers';
 import {
   CommentTopicTag,
   PeriodReview,
@@ -69,9 +73,18 @@ export const DirectorSummaryView: React.FC<DirectorSummaryViewProps> = ({
   onSwitchToTeamView,
 }) => {
   const [execChatOpen, setExecChatOpen] = useState(false);
+  const [presentationMode, setPresentationMode] = useState<'auto' | 'light' | 'dark'>('auto');
   const latestWeek = computed.latestActiveWeek;
   const minuteWeek = computed.latestMinuteWeek;
   const payWeek = computed.latestPaymentWeek;
+
+  const sortedSummaries = [...computed.weekSummaries].sort((a, b) => a.week.order - b.week.order);
+  const latestIdx = latestWeek
+    ? sortedSummaries.findIndex((ws) => ws.week.id === latestWeek.week.id)
+    : -1;
+  const previousActiveWeek =
+    latestIdx > 0 ? sortedSummaries[latestIdx - 1] : null;
+  const weeklyDeltas = computeWeeklyDeltas(latestWeek, previousActiveWeek);
 
   const animFullYearPct = useCountUp(computed.fullYearProgressPct);
   const animYtdCont = useCountUp(computed.ytdCompletedActualContainers);
@@ -102,8 +115,26 @@ export const DirectorSummaryView: React.FC<DirectorSummaryViewProps> = ({
     computed.annualPlanContainers - computed.fullYearActualContainers
   );
 
+  const modeClass =
+    presentationMode === 'light'
+      ? 'dbc-tv-light rounded-2xl p-4 sm:p-5 bg-[var(--bg)] border border-[var(--line)]'
+      : presentationMode === 'dark'
+      ? 'dbc-tv-dark rounded-2xl p-4 sm:p-5 bg-[var(--bg)] border border-[var(--line)]'
+      : '';
+
+  const formatSigned = (n: number, suffix = '') =>
+    n > 0 ? `+${n}${suffix}` : n < 0 ? `${n}${suffix}` : `0${suffix}`;
+
+  const deltaColor = (delta: number, higherIsGood: boolean) => {
+    if (delta === 0) return 'text-[var(--muted)] bg-[var(--soft)]';
+    const good = higherIsGood ? delta > 0 : delta < 0;
+    return good
+      ? 'text-[var(--good)] bg-[var(--good-bg)]'
+      : 'text-[var(--bad)] bg-[var(--bad-bg)]';
+  };
+
   return (
-    <div className="space-y-5">
+    <div className={`space-y-5 dbc-print-surface ${modeClass}`}>
       <PageHeader
         icon={<Crown className="w-3.5 h-3.5" />}
         eyebrow="Top management · Coffee Director (Kirubel)"
@@ -114,13 +145,53 @@ export const DirectorSummaryView: React.FC<DirectorSummaryViewProps> = ({
           latestWeek ? `Wk ${latestWeek.week.weekNo} (${latestWeek.week.meetingDate})` : 'current period'
         }`}
         actions={
-          <>
+          <div className="flex flex-wrap items-center gap-2 no-print">
             {isLockedExecutive && (
               <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] bg-[var(--brand-t)] border border-[var(--brand-t2)] text-[var(--brand-fg)] text-xs font-bold">
                 <Lock className="w-3.5 h-3.5" />
                 Executive-Only View
               </span>
             )}
+            <div
+              className="inline-flex items-center border border-[var(--line2)] rounded-[10px] overflow-hidden bg-[var(--surface)]"
+              role="group"
+              aria-label="Presentation theme"
+            >
+              <button
+                type="button"
+                onClick={() => setPresentationMode((m) => (m === 'light' ? 'auto' : 'light'))}
+                title="Light presentation mode"
+                className={`inline-flex items-center gap-1 px-2.5 py-2 text-xs font-bold ${
+                  presentationMode === 'light'
+                    ? 'bg-[var(--brand)] text-white'
+                    : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                }`}
+              >
+                <Sun className="w-3.5 h-3.5" />
+                Light
+              </button>
+              <button
+                type="button"
+                onClick={() => setPresentationMode((m) => (m === 'dark' ? 'auto' : 'dark'))}
+                title="Dark presentation mode"
+                className={`inline-flex items-center gap-1 px-2.5 py-2 text-xs font-bold ${
+                  presentationMode === 'dark'
+                    ? 'bg-[var(--brand)] text-white'
+                    : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                }`}
+              >
+                <Moon className="w-3.5 h-3.5" />
+                Dark
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] border border-[var(--line2)] bg-[var(--surface)] text-xs font-bold text-[var(--fg)] hover:bg-[var(--soft)]"
+            >
+              <Printer className="w-3.5 h-3.5 text-[var(--brand-fg)]" />
+              Print
+            </button>
             {latestWeek && (
               <button
                 type="button"
@@ -162,12 +233,98 @@ export const DirectorSummaryView: React.FC<DirectorSummaryViewProps> = ({
               <Download className="w-3.5 h-3.5" />
               Download PDF Report
             </button>
-          </>
+          </div>
         }
       />
 
+      {/* Weekly Comparison vs. Last Week Deltas Strip */}
+      {latestWeek && weeklyDeltas && (
+        <div className="bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-4 dbc-shadow dbc-print-card space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--brand-fg)]">
+              Week {latestWeek.week.weekNo} vs. Week {weeklyDeltas.prevWeekNo} Deltas
+            </span>
+            <span className="text-xs text-[var(--muted)]">
+              Comparing {latestWeek.week.meetingDate} against {weeklyDeltas.prevMeetingDate}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            {(
+              [
+                {
+                  label: 'Containers',
+                  value: String(weeklyDeltas.containersLoaded.current),
+                  badge: formatSigned(weeklyDeltas.containersLoaded.delta),
+                  tone: deltaColor(weeklyDeltas.containersLoaded.delta, true),
+                  prev: `prev ${weeklyDeltas.containersLoaded.previous}`,
+                },
+                {
+                  label: 'Docs Sent',
+                  value: String(weeklyDeltas.docsSentCount.current),
+                  badge: formatSigned(weeklyDeltas.docsSentCount.delta),
+                  tone: deltaColor(weeklyDeltas.docsSentCount.delta, true),
+                  prev: `prev ${weeklyDeltas.docsSentCount.previous}`,
+                },
+                {
+                  label: 'Docs Waiting',
+                  value: String(weeklyDeltas.docsWaitingCount.current),
+                  badge: formatSigned(weeklyDeltas.docsWaitingCount.delta),
+                  tone: deltaColor(weeklyDeltas.docsWaitingCount.delta, false),
+                  prev: `prev ${weeklyDeltas.docsWaitingCount.previous}`,
+                },
+                {
+                  label: 'Paid (USD)',
+                  value: formatCompactUsd(weeklyDeltas.paidTotal.current),
+                  badge:
+                    weeklyDeltas.paidTotal.delta === 0
+                      ? 'No chg'
+                      : `${weeklyDeltas.paidTotal.delta > 0 ? '+' : '-'}${formatCompactUsd(Math.abs(weeklyDeltas.paidTotal.delta))}`,
+                  tone: deltaColor(weeklyDeltas.paidTotal.delta, true),
+                  prev: `prev ${formatCompactUsd(weeklyDeltas.paidTotal.previous)}`,
+                },
+                {
+                  label: 'Overdue (USD)',
+                  value: formatCompactUsd(weeklyDeltas.overdueTotal.current),
+                  badge:
+                    weeklyDeltas.overdueTotal.delta === 0
+                      ? 'No chg'
+                      : `${weeklyDeltas.overdueTotal.delta > 0 ? '+' : '-'}${formatCompactUsd(Math.abs(weeklyDeltas.overdueTotal.delta))}`,
+                  tone: deltaColor(weeklyDeltas.overdueTotal.delta, false),
+                  prev: `prev ${formatCompactUsd(weeklyDeltas.overdueTotal.previous)}`,
+                },
+                {
+                  label: 'Open Actions',
+                  value: String(weeklyDeltas.openActionsCount.current),
+                  badge: formatSigned(weeklyDeltas.openActionsCount.delta),
+                  tone: deltaColor(weeklyDeltas.openActionsCount.delta, false),
+                  prev: `prev ${weeklyDeltas.openActionsCount.previous}`,
+                },
+              ] as const
+            ).map((d) => (
+              <div
+                key={d.label}
+                className="rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 py-2.5 space-y-1"
+              >
+                <div className="text-[10.5px] font-bold uppercase tracking-[0.06em] text-[var(--faint)]">
+                  {d.label}
+                </div>
+                <div className="flex items-baseline justify-between gap-1.5">
+                  <span className="text-base font-extrabold font-mono-nums text-[var(--fg)]">
+                    {d.value}
+                  </span>
+                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold font-mono-nums ${d.tone}`}>
+                    {d.badge}
+                  </span>
+                </div>
+                <div className="text-[10.5px] text-[var(--muted)]">{d.prev}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 6 Executive KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 dbc-print-card">
         <div className="dbc-promo text-white rounded-[14px] p-4 flex flex-col justify-between dbc-shadow">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.1em] text-white/80">

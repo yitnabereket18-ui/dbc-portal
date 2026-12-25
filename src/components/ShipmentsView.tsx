@@ -1,18 +1,23 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Box,
+  Check,
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
   Download,
   FileSpreadsheet,
+  FileText,
   GitCommitHorizontal,
   Pencil,
   Plus,
   Search,
+  Ship,
   Train,
   Upload,
   Users,
+  X,
 } from 'lucide-react';
 import {
   ActivityLogItem,
@@ -25,6 +30,7 @@ import {
   ACTION_OWNERS,
   dayDiffIso,
   defaultActiveWeekId,
+  exportShipmentsCsv,
   extractShipments,
   findOfficer,
   formatShortDate,
@@ -34,6 +40,7 @@ import {
   UnifiedShipmentItem,
 } from '../utils/portalHelpers';
 import { ModalDialog, OfficerAvatar, PageHeader, StatTile } from './PortalPrimitives';
+import { DatePickerCell } from './DatePickerCell';
 import { StatusLabel } from './StatusText';
 import {
   exportFullHistoryCsv,
@@ -42,6 +49,7 @@ import {
   ImportedShipmentCandidate,
   parseShipmentsFromExcelFile,
 } from '../utils/excelExport';
+import { exportFilteredShipmentsPdf } from '../utils/pdfExport';
 
 interface ShipmentsViewProps {
   weeks: WeeklyEntry[];
@@ -51,6 +59,7 @@ interface ShipmentsViewProps {
   onLogActivity: (text: string) => void;
   externalModalOpen?: boolean;
   onCloseExternalModal?: () => void;
+  onInspectContract?: (contractNo: string) => void;
 }
 
 type LogisticsTileFilter = 'all' | 'clue' | 'loaded';
@@ -119,14 +128,28 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
   onLogActivity,
   externalModalOpen,
   onCloseExternalModal,
+  onInspectContract,
 }) => {
   const [filter, setFilter] = useState<LogisticsTileFilter>('all');
   const [officerFilter, setOfficerFilter] = useState<OfficerFilterKey>('all');
   const [search, setSearch] = useState('');
+  const [vesselPortFilter, setVesselPortFilter] = useState('');
   const [editing, setEditing] = useState<UnifiedShipmentItem | null>(null);
   const [creating, setCreating] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [exportingHistory, setExportingHistory] = useState(false);
+
+  // Multi-select bulk actions state
+  const [selectedUids, setSelectedUids] = useState<Set<string>>(() => new Set());
+  const [bulkOwner, setBulkOwner] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  // Inline quick-edit state
+  const [inlineEdit, setInlineEdit] = useState<{
+    uid: string;
+    field: 'containers' | 'remark';
+    value: string;
+  } | null>(null);
 
   // Expandable interactive milestone timeline state
   const [expandedTimelineUid, setExpandedTimelineUid] = useState<string | null>(null);
@@ -175,21 +198,51 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
     [allShipments]
   );
 
+  const vesselPortSuggestions = useMemo(() => {
+    const set = new Set<string>();
+    const commonPorts = ['Djibouti', 'Rotterdam', 'Hamburg', 'Antwerp', 'Jeddah', 'Jebel Ali', 'Mombasa', 'Port Sudan', 'Tokyo', 'Busan'];
+    commonPorts.forEach((p) => set.add(p));
+    allShipments.forEach((s) => {
+      if (s.vesselPlan && !isIsoDate(s.vesselPlan) && s.vesselPlan.trim().length <= 40) {
+        set.add(s.vesselPlan.trim());
+      }
+      if (s.remark && s.remark.trim().length >= 3 && s.remark.trim().length <= 40) {
+        set.add(s.remark.trim());
+      }
+    });
+    weeks.forEach((w) => {
+      w.vesselsLoaded.forEach((v) => {
+        if (v.remark && v.remark.trim().length >= 3 && v.remark.trim().length <= 40) set.add(v.remark.trim());
+      });
+      w.vesselsPlanned.forEach((v) => {
+        if (v.remark && v.remark.trim().length >= 3 && v.remark.trim().length <= 40) set.add(v.remark.trim());
+      });
+    });
+    return [...set].slice(0, 30);
+  }, [allShipments, weeks]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const vp = vesselPortFilter.trim().toLowerCase();
     return allShipments
       .filter((s) => {
         if (filter !== 'all' && s.stage !== filter) return false;
         if (!matchesOfficerFilter(s.owner, officerFilter)) return false;
+        if (vp) {
+          const vpHay = `${s.vesselPlan} ${s.remark} ${s.logisticsStatus || ''}`.toLowerCase();
+          if (!vpHay.includes(vp)) return false;
+        }
         if (!q) return true;
-        return `${s.contractNo} ${s.buyer} ${s.certNo} ${s.owner}`.toLowerCase().includes(q);
+        return `${s.contractNo} ${s.buyer} ${s.certNo} ${s.owner} ${s.vesselPlan} ${s.remark} ${s.logisticsStatus || ''}`
+          .toLowerCase()
+          .includes(q);
       })
       .sort((a, b) => {
         const ai = SHIPMENT_STAGES.findIndex((x) => x.key === a.stage);
         const bi = SHIPMENT_STAGES.findIndex((x) => x.key === b.stage);
         return ai - bi || a.contractNo.localeCompare(b.contractNo);
       });
-  }, [allShipments, filter, officerFilter, search]);
+  }, [allShipments, filter, officerFilter, search, vesselPortFilter]);
 
   const filteredContainers = useMemo(
     () => filtered.reduce((acc, s) => acc + (s.containers || 0), 0),
@@ -246,6 +299,203 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [externalModalOpen]);
 
+  const handleCopyPreviousTemplate = () => {
+    const latest = [...allShipments].reverse().find((s) => s.contractNo.trim()) || allShipments[allShipments.length - 1];
+    if (!latest) return;
+    setForm((f) => ({
+      ...f,
+      buyer: latest.buyer || '',
+      stage: latest.stage === 'paid' ? 'clue' : latest.stage,
+      containers: latest.containers !== null ? String(latest.containers) : '',
+      weekId: latest.weekId || f.weekId,
+      certNo: latest.certNo || '',
+      vesselPlan: latest.vesselPlan || '',
+      owner: findOfficer(latest.owner)?.name || latest.owner || f.owner,
+      remark: latest.remark || '',
+    }));
+  };
+
+  // Multi-select helpers
+  const allFilteredSelected =
+    filtered.length > 0 && filtered.every((s) => selectedUids.has(s.uid));
+
+  const toggleSelectAll = () => {
+    if (allFilteredSelected) {
+      setSelectedUids(new Set());
+    } else {
+      setSelectedUids(new Set(filtered.map((s) => s.uid)));
+    }
+  };
+
+  const toggleSelectOne = (uid: string) => {
+    setSelectedUids((prev) => {
+      const next = new Set(prev);
+      if (next.has(uid)) next.delete(uid);
+      else next.add(uid);
+      return next;
+    });
+  };
+
+  const handleBulkStageUpdate = async (targetStage: ShipmentStage) => {
+    const targets = allShipments.filter((s) => selectedUids.has(s.uid));
+    if (targets.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      const byWeek = new Map<string, UnifiedShipmentItem[]>();
+      targets.forEach((item) => {
+        const list = byWeek.get(item.weekId) || [];
+        list.push(item);
+        byWeek.set(item.weekId, list);
+      });
+
+      const todayDate = todayIso();
+      let updatedCount = 0;
+
+      for (const [weekId, items] of byWeek.entries()) {
+        const wk = weeks.find((w) => w.id === weekId);
+        if (!wk) continue;
+        const nextWeek = structuredClone(wk);
+
+        // Process clue/assignment indices descending so removals stay valid
+        const clueItems = items
+          .filter((i) => i.source === 'clue' || i.source === 'assignment')
+          .sort((a, b) => b.index - a.index);
+        for (const item of clueItems) {
+          const clueRow = nextWeek.lastWeekClue[item.index];
+          if (!clueRow || nextWeek.shipments.length >= 25) continue;
+          if (item.source === 'clue') {
+            nextWeek.lastWeekClue.splice(item.index, 1);
+          }
+          nextWeek.shipments.push({
+            contractNo: clueRow.contractNo,
+            buyer: clueRow.buyer,
+            certNo: clueRow.certNo,
+            containers: null,
+            remark: clueRow.remark,
+            stage: targetStage,
+            stageDate: todayDate,
+            vesselPlan: '',
+            owner: clueRow.owner || activeOfficerName || 'Rhobot',
+            milestones: { [targetStage]: { actual: todayDate } },
+          });
+          updatedCount++;
+        }
+
+        // Process shipments rows directly
+        items
+          .filter((i) => i.source === 'shipments')
+          .forEach((item) => {
+            const row = nextWeek.shipments[item.index];
+            if (!row) return;
+            nextWeek.shipments[item.index] = {
+              ...row,
+              stage: targetStage,
+              stageDate: todayDate,
+              milestones: {
+                ...(row.milestones || {}),
+                [targetStage]: {
+                  ...(row.milestones?.[targetStage] || {}),
+                  actual: todayDate,
+                },
+              },
+            };
+            updatedCount++;
+          });
+
+        await onSaveWeek(nextWeek);
+      }
+
+      const stageLbl = SHIPMENT_STAGES.find((st) => st.key === targetStage)?.label || targetStage;
+      onLogActivity(`${activeOfficerName} bulk updated ${updatedCount} shipment(s) to "${stageLbl}"`);
+      setSelectedUids(new Set());
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkAssignOwner = async () => {
+    if (!bulkOwner) return;
+    const targets = allShipments.filter((s) => selectedUids.has(s.uid));
+    if (targets.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      const byWeek = new Map<string, UnifiedShipmentItem[]>();
+      targets.forEach((item) => {
+        const list = byWeek.get(item.weekId) || [];
+        list.push(item);
+        byWeek.set(item.weekId, list);
+      });
+
+      let updatedCount = 0;
+      for (const [weekId, items] of byWeek.entries()) {
+        const wk = weeks.find((w) => w.id === weekId);
+        if (!wk) continue;
+        const nextWeek = structuredClone(wk);
+        items.forEach((item) => {
+          if (item.source === 'shipments' && nextWeek.shipments[item.index]) {
+            nextWeek.shipments[item.index] = { ...nextWeek.shipments[item.index], owner: bulkOwner };
+            updatedCount++;
+          } else if (
+            (item.source === 'clue' || item.source === 'assignment') &&
+            nextWeek.lastWeekClue[item.index]
+          ) {
+            nextWeek.lastWeekClue[item.index] = { ...nextWeek.lastWeekClue[item.index], owner: bulkOwner };
+            updatedCount++;
+          }
+        });
+        await onSaveWeek(nextWeek);
+      }
+
+      onLogActivity(`${activeOfficerName} bulk assigned ${updatedCount} shipment(s) to ${bulkOwner}`);
+      setBulkOwner('');
+      setSelectedUids(new Set());
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const commitInlineEdit = async (item: UnifiedShipmentItem) => {
+    if (!inlineEdit || inlineEdit.uid !== item.uid) return;
+    const rawVal = inlineEdit.value.trim();
+    const field = inlineEdit.field;
+    setInlineEdit(null);
+
+    const wk = weeks.find((w) => w.id === item.weekId);
+    if (!wk) return;
+    const nextWeek = structuredClone(wk);
+
+    if (field === 'containers') {
+      const parsed = rawVal === '' ? null : Number(rawVal);
+      if (rawVal !== '' && Number.isNaN(parsed)) return;
+      if (item.source === 'shipments' && nextWeek.shipments[item.index]) {
+        if (nextWeek.shipments[item.index].containers === parsed) return;
+        nextWeek.shipments[item.index] = { ...nextWeek.shipments[item.index], containers: parsed };
+      } else if (item.source === 'loadTrain' && nextWeek.loadTrain[item.index]) {
+        if (nextWeek.loadTrain[item.index].containers === parsed) return;
+        nextWeek.loadTrain[item.index] = { ...nextWeek.loadTrain[item.index], containers: parsed };
+      } else {
+        return;
+      }
+      await onSaveWeek(nextWeek);
+      onLogActivity(`${activeOfficerName} updated containers for ${item.contractNo} to ${parsed ?? '–'}`);
+    } else if (field === 'remark') {
+      if (item.source === 'shipments' && nextWeek.shipments[item.index]) {
+        if ((nextWeek.shipments[item.index].remark || '') === rawVal) return;
+        nextWeek.shipments[item.index] = { ...nextWeek.shipments[item.index], remark: rawVal };
+      } else if (
+        (item.source === 'clue' || item.source === 'assignment') &&
+        nextWeek.lastWeekClue[item.index]
+      ) {
+        if ((nextWeek.lastWeekClue[item.index].remark || '') === rawVal) return;
+        nextWeek.lastWeekClue[item.index] = { ...nextWeek.lastWeekClue[item.index], remark: rawVal };
+      } else {
+        return;
+      }
+      await onSaveWeek(nextWeek);
+      onLogActivity(`${activeOfficerName} updated note for ${item.contractNo}`);
+    }
+  };
+
   const handleSave = async () => {
     const contract = form.contractNo.trim();
     if (!contract) {
@@ -258,7 +508,37 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
     const targetWeek = weeks.find((w) => w.id === targetWeekId);
     if (!targetWeek) return;
 
-    if (editing && (editing.weekId !== targetWeekId || editing.source === 'clue')) {
+    if (
+      editing &&
+      editing.source === 'assignment' &&
+      form.stage === 'clue' &&
+      editing.weekId === targetWeekId
+    ) {
+      const nextClue = [...targetWeek.lastWeekClue];
+      const existingRow = nextClue[editing.index];
+      if (existingRow) {
+        nextClue[editing.index] = {
+          ...existingRow,
+          contractNo: contract,
+          buyer: form.buyer.trim(),
+          certNo: form.certNo.trim(),
+          owner: form.owner,
+          statusDate: form.stageDate,
+          remark: form.remark.trim(),
+        };
+        await onSaveWeek({ ...targetWeek, lastWeekClue: nextClue });
+        onLogActivity(`${activeOfficerName} updated assigned contract ${contract}`);
+        closeModal();
+        return;
+      }
+    }
+
+    if (
+      editing &&
+      (editing.weekId !== targetWeekId || editing.source === 'clue') &&
+      editing.source !== 'assignment' &&
+      editing.source !== 'loadTrain'
+    ) {
       const oldWeek = weeks.find((w) => w.id === editing.weekId);
       if (oldWeek) {
         if (editing.source === 'clue') {
@@ -330,10 +610,15 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
     if (!editing) return;
     const wk = weeks.find((w) => w.id === editing.weekId);
     if (!wk) return;
-    if (editing.source === 'clue') {
+    if (editing.source === 'clue' || editing.source === 'assignment') {
       await onSaveWeek({
         ...wk,
         lastWeekClue: wk.lastWeekClue.filter((_, idx) => idx !== editing.index),
+      });
+    } else if (editing.source === 'loadTrain') {
+      await onSaveWeek({
+        ...wk,
+        loadTrain: wk.loadTrain.filter((_, idx) => idx !== editing.index),
       });
     } else {
       await onSaveWeek({
@@ -397,11 +682,13 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
     setSavingTimeline(true);
     try {
       const next = structuredClone(wk);
-      if (item.source === 'clue') {
-        // Promote clue into shipments row when milestone timeline is edited
+      if (item.source === 'clue' || item.source === 'assignment') {
         const clueRow = next.lastWeekClue[item.index];
         if (!clueRow || next.shipments.length >= 25) return;
-        next.lastWeekClue = next.lastWeekClue.filter((_, i) => i !== item.index);
+        // Keep D. Assigned Contracts row intact while attaching a shipments anchor for milestones
+        if (item.source === 'clue') {
+          next.lastWeekClue = next.lastWeekClue.filter((_, i) => i !== item.index);
+        }
         next.shipments.push({
           contractNo: clueRow.contractNo,
           buyer: clueRow.buyer,
@@ -409,12 +696,12 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
           containers: null,
           remark: clueRow.remark,
           stage: 'clue',
-          stageDate: timelineDraft.clue?.actual || todayIso(),
+          stageDate: timelineDraft.clue?.actual || clueRow.statusDate || todayIso(),
           vesselPlan: timelineDraft.vessel?.est || '',
           owner: clueRow.owner || 'Chaltu',
           milestones: timelineDraft,
         });
-      } else if (next.shipments[item.index]) {
+      } else if (item.source === 'shipments' && next.shipments[item.index]) {
         next.shipments[item.index] = {
           ...next.shipments[item.index],
           vesselPlan: timelineDraft.vessel?.est || next.shipments[item.index].vesselPlan || '',
@@ -462,6 +749,51 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
       setExportingHistory(false);
     }
   };
+
+  const handleExportFilteredCsv = () => {
+    if (filtered.length === 0) return;
+    exportShipmentsCsv(filtered);
+    onLogActivity(`${activeOfficerName} exported ${filtered.length} filtered shipments to CSV`);
+  };
+
+  const handleExportFilteredPdf = () => {
+    if (filtered.length === 0) return;
+    const filterParts: string[] = [];
+    if (filter !== 'all') filterParts.push(`Stage: ${filter}`);
+    if (officerFilter !== 'all') filterParts.push(`Officer: ${OFFICER_FILTER_LABELS[officerFilter]}`);
+    if (vesselPortFilter.trim()) filterParts.push(`Vessel/Port: ${vesselPortFilter.trim()}`);
+    if (search.trim()) filterParts.push(`Search: "${search.trim()}"`);
+    exportFilteredShipmentsPdf({
+      shipments: filtered,
+      filterSummary: filterParts.length > 0 ? filterParts.join(' · ') : 'All contracts & shipments',
+      preparedBy: activeOfficerName,
+    });
+    onLogActivity(`${activeOfficerName} exported ${filtered.length} filtered shipments to PDF`);
+  };
+
+  // Keyboard shortcuts: Alt+N / Shift+N to add shipment, Ctrl/Cmd+S to save active modal
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if (creating) {
+          e.preventDefault();
+          void handleSave();
+        }
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      const inField = tag === 'input' || tag === 'textarea' || tag === 'select';
+      if (e.altKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        openNew();
+      } else if (!inField && e.shiftKey && e.key.toLowerCase() === 'n' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        openNew();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   const handlePickImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -547,6 +879,26 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
             </button>
             <button
               type="button"
+              onClick={handleExportFilteredCsv}
+              disabled={filtered.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] border border-[var(--line2)] bg-[var(--surface)] text-xs font-bold text-[var(--fg)] hover:bg-[var(--soft)] disabled:opacity-50"
+              title="Download currently filtered contracts & shipments as CSV"
+            >
+              <Download className="w-3.5 h-3.5 text-[var(--brand-fg)]" />
+              Export CSV ({filtered.length})
+            </button>
+            <button
+              type="button"
+              onClick={handleExportFilteredPdf}
+              disabled={filtered.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] border border-[var(--line2)] bg-[var(--surface)] text-xs font-bold text-[var(--fg)] hover:bg-[var(--soft)] disabled:opacity-50"
+              title="Download currently filtered contracts & shipments as formatted PDF report"
+            >
+              <FileText className="w-3.5 h-3.5 text-[var(--bad)]" />
+              Export PDF ({filtered.length})
+            </button>
+            <button
+              type="button"
               onClick={handleExportExcel}
               disabled={exportingExcel || filtered.length === 0}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[10px] border border-[var(--line2)] bg-[var(--surface)] text-xs font-bold text-[var(--fg)] hover:bg-[var(--soft)] disabled:opacity-50"
@@ -559,6 +911,7 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
             <button
               type="button"
               onClick={openNew}
+              title="Add shipment (Shortcut: Alt+N)"
               className="inline-flex items-center gap-2 px-4 py-2 rounded-[10px] bg-[var(--brand)] text-white text-xs font-bold hover:bg-[var(--brand-d)]"
             >
               <Plus className="w-4 h-4" />
@@ -596,20 +949,38 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
         />
       </div>
 
-      {/* Search & Officer Quick-Filter Bar */}
+      {/* Search & Filter Bar (Contract, Port/Vessel, Officer) */}
       <div className="flex items-center gap-3 flex-wrap pt-1">
-        <div className="relative flex-1 min-w-[220px] max-w-[340px]">
+        <div className="relative flex-1 min-w-[210px] max-w-[300px]">
           <Search className="w-4 h-4 text-[var(--faint)] absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search contract, buyer, cert, or officer"
+            placeholder="Search contract, buyer, cert, or vessel"
             className="w-full pl-9 pr-3 py-2 text-[13px] bg-[var(--surface)] border border-[var(--line2)] rounded-[10px] text-[var(--fg)] focus:outline-none focus:border-[var(--brand)]"
           />
         </div>
 
-        <div className="relative min-w-[240px]">
+        <div className="relative min-w-[190px] max-w-[240px] flex-1">
+          <Ship className="w-4 h-4 text-[var(--brand-fg)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="search"
+            list="dbc-vessel-port-list"
+            value={vesselPortFilter}
+            onChange={(e) => setVesselPortFilter(e.target.value)}
+            placeholder="Filter port or vessel name..."
+            aria-label="Filter by destination port or vessel name"
+            className="w-full pl-9 pr-3 py-2 text-[13px] bg-[var(--surface)] border border-[var(--line2)] rounded-[10px] text-[var(--fg)] focus:outline-none focus:border-[var(--brand)]"
+          />
+          <datalist id="dbc-vessel-port-list">
+            {vesselPortSuggestions.map((opt) => (
+              <option key={opt} value={opt} />
+            ))}
+          </datalist>
+        </div>
+
+        <div className="relative min-w-[220px]">
           <Users className="w-4 h-4 text-[var(--brand-fg)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <select
             aria-label="Filter by responsible officer"
@@ -635,13 +1006,17 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
           </select>
         </div>
 
-        {(filter !== 'all' || officerFilter !== 'all' || search.trim() !== '') && (
+        {(filter !== 'all' ||
+          officerFilter !== 'all' ||
+          search.trim() !== '' ||
+          vesselPortFilter.trim() !== '') && (
           <button
             type="button"
             onClick={() => {
               setFilter('all');
               setOfficerFilter('all');
               setSearch('');
+              setVesselPortFilter('');
             }}
             className="px-2.5 py-1.5 rounded-lg border border-[var(--line2)] bg-[var(--soft)] text-xs font-bold text-[var(--muted)] hover:text-[var(--fg)]"
           >
@@ -656,12 +1031,98 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
         </span>
       </div>
 
+      {/* Contextual Bulk Action Bar */}
+      {selectedUids.size > 0 && (
+        <div className="bg-[var(--brand-t)] border border-[var(--brand)]/35 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 dbc-shadow">
+          <div className="flex items-center gap-2 text-xs font-extrabold text-[var(--brand-fg)]">
+            <Check className="w-4 h-4" />
+            <span>
+              {selectedUids.size} contract{selectedUids.size === 1 ? '' : 's'} selected
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => handleBulkStageUpdate('loaded')}
+              className="px-2.5 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--line2)] text-xs font-bold text-[var(--fg)] hover:border-[var(--brand)] disabled:opacity-50"
+            >
+              Mark Loaded
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => handleBulkStageUpdate('vessel')}
+              className="px-2.5 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--line2)] text-xs font-bold text-[var(--fg)] hover:border-[var(--brand)] disabled:opacity-50"
+            >
+              Vessel Confirmed
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => handleBulkStageUpdate('sent')}
+              className="px-2.5 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--line2)] text-xs font-bold text-[var(--fg)] hover:border-[var(--brand)] disabled:opacity-50"
+            >
+              Mark Docs Sent
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => handleBulkStageUpdate('paid')}
+              className="px-2.5 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--line2)] text-xs font-bold text-[var(--good)] hover:border-[var(--good)] disabled:opacity-50"
+            >
+              Mark Paid
+            </button>
+            <div className="inline-flex items-center gap-1.5 pl-1 border-l border-[var(--brand)]/25">
+              <select
+                aria-label="Bulk assign officer"
+                value={bulkOwner}
+                onChange={(e) => setBulkOwner(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--line2)] text-xs font-semibold text-[var(--fg)]"
+              >
+                <option value="">Assign officer...</option>
+                {ACTION_OWNERS.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!bulkOwner || bulkBusy}
+                onClick={handleBulkAssignOwner}
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--brand)] text-white text-xs font-bold hover:bg-[var(--brand-d)] disabled:opacity-40"
+              >
+                Apply
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedUids(new Set())}
+              className="p-1.5 rounded-lg text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--fg)]"
+              aria-label="Clear selection"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Table */}
       <div className="bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-2 dbc-shadow">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[740px] border-collapse">
+          <table className="w-full min-w-[780px] border-collapse">
             <thead>
               <tr className="border-b border-[var(--line)]">
+                <th className="w-9 px-2.5 py-2.5 text-center">
+                  <input
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    onChange={toggleSelectAll}
+                    aria-label="Select all visible shipments"
+                    className="accent-[var(--brand)] cursor-pointer"
+                  />
+                </th>
                 <th className="text-left text-[10.5px] font-bold uppercase tracking-[0.1em] text-[var(--faint)] px-3 py-2.5">
                   Contract
                 </th>
@@ -686,7 +1147,7 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
             <tbody className="divide-y divide-[var(--line)]">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-[var(--muted)]">
+                  <td colSpan={8} className="py-10 text-center text-[var(--muted)]">
                     <b className="block text-[15px] text-[var(--fg)] mb-1">No shipments here</b>
                     <span className="text-xs">Try another filter or add a shipment.</span>
                   </td>
@@ -698,18 +1159,79 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
                     s.stage === 'loaded' && isIsoDate(s.vesselPlan) && s.vesselPlan < today;
                   const isTimelineOpen = expandedTimelineUid === s.uid;
                   const isLogisticsStage = s.stage === 'clue' || s.stage === 'loaded';
+                  const isSelected = selectedUids.has(s.uid);
+                  const canInlineContainers = s.source === 'shipments' || s.source === 'loadTrain';
+                  const canInlineRemark =
+                    s.source === 'shipments' || s.source === 'clue' || s.source === 'assignment';
 
                   return (
                     <React.Fragment key={s.uid}>
-                      <tr className="hover:bg-[var(--soft)] transition-colors">
+                      <tr
+                        className={`transition-colors ${
+                          isSelected ? 'bg-[var(--brand-t)]/35' : 'hover:bg-[var(--soft)]'
+                        }`}
+                      >
+                        <td className="px-2.5 py-3 text-center">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectOne(s.uid)}
+                            aria-label={`Select contract ${s.contractNo}`}
+                            className="accent-[var(--brand)] cursor-pointer"
+                          />
+                        </td>
                         <td className="px-3 py-3">
-                          <span className="mono text-[12.5px] font-semibold text-[var(--fg)]">
-                            {s.contractNo}
-                          </span>
+                          {onInspectContract ? (
+                            <button
+                              type="button"
+                              onClick={() => onInspectContract(s.contractNo)}
+                              className="mono text-[12.5px] font-semibold text-[var(--brand-fg)] hover:underline text-left"
+                              title="Open unified contract timeline drawer"
+                            >
+                              {s.contractNo}
+                            </button>
+                          ) : (
+                            <span className="mono text-[12.5px] font-semibold text-[var(--fg)]">
+                              {s.contractNo}
+                            </span>
+                          )}
                           <small className="block text-xs text-[var(--muted)]">{s.buyer || '—'}</small>
                         </td>
                         <td className="px-3 py-3 text-right font-mono-nums font-bold text-[var(--fg)]">
-                          {s.containers ?? '–'}
+                          {inlineEdit?.uid === s.uid && inlineEdit.field === 'containers' ? (
+                            <input
+                              autoFocus
+                              type="number"
+                              step="any"
+                              value={inlineEdit.value}
+                              onChange={(e) =>
+                                setInlineEdit({ ...inlineEdit, value: e.target.value })
+                              }
+                              onBlur={() => void commitInlineEdit(s)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') void commitInlineEdit(s);
+                                if (e.key === 'Escape') setInlineEdit(null);
+                              }}
+                              className="w-16 px-1.5 py-0.5 text-right text-xs font-mono-nums border border-[var(--brand)] rounded bg-[var(--surface)] focus:outline-none"
+                            />
+                          ) : canInlineContainers ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setInlineEdit({
+                                  uid: s.uid,
+                                  field: 'containers',
+                                  value: s.containers !== null ? String(s.containers) : '',
+                                })
+                              }
+                              className="px-1.5 py-0.5 rounded hover:bg-[var(--brand-t)] hover:text-[var(--brand-fg)] transition-colors"
+                              title="Click to quick-edit container count"
+                            >
+                              {s.containers ?? '–'}
+                            </button>
+                          ) : (
+                            s.containers ?? '–'
+                          )}
                         </td>
                         <td className="px-3 py-3">
                           <span className="mono text-xs text-[var(--fg)]">{s.certNo || '–'}</span>
@@ -733,7 +1255,10 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
                           {s.stage === 'clue' && (
                             <span>
                               Waiting to load
-                              <small className="block text-xs text-[var(--muted)]">Wk {s.weekNo} clue</small>
+                              <small className="block text-xs text-[var(--muted)]">
+                                {s.source === 'assignment' ? `Wk ${s.weekNo} assigned` : `Wk ${s.weekNo} clue`}
+                                {s.stageDate ? ` · ${formatShortDate(s.stageDate)}` : ''}
+                              </small>
                             </span>
                           )}
                           {s.stage === 'loaded' && (
@@ -781,6 +1306,43 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
                               )}
                             </span>
                           )}
+                          {s.logisticsStatus && (
+                            <div className="mt-1">
+                              <StatusLabel status={s.logisticsStatus} tone="info" />
+                            </div>
+                          )}
+                          {inlineEdit?.uid === s.uid && inlineEdit.field === 'remark' ? (
+                            <input
+                              autoFocus
+                              type="text"
+                              value={inlineEdit.value}
+                              placeholder="Vessel / port / note..."
+                              onChange={(e) =>
+                                setInlineEdit({ ...inlineEdit, value: e.target.value })
+                              }
+                              onBlur={() => void commitInlineEdit(s)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') void commitInlineEdit(s);
+                                if (e.key === 'Escape') setInlineEdit(null);
+                              }}
+                              className="mt-1 w-full max-w-[200px] px-2 py-0.5 text-[11px] border border-[var(--brand)] rounded bg-[var(--surface)] focus:outline-none"
+                            />
+                          ) : canInlineRemark ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setInlineEdit({
+                                  uid: s.uid,
+                                  field: 'remark',
+                                  value: s.remark || '',
+                                })
+                              }
+                              className="mt-0.5 block text-left text-[11px] text-[var(--faint)] hover:text-[var(--brand-fg)] hover:underline truncate max-w-[200px]"
+                              title="Click to quick-edit vessel, port, or note"
+                            >
+                              {s.remark ? s.remark : '+ Add vessel / note'}
+                            </button>
+                          ) : null}
                         </td>
                         <td className="px-3 py-3">
                           <span className="inline-flex items-center gap-2 text-xs font-medium text-[var(--fg)]">
@@ -838,7 +1400,7 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
 
                       {isTimelineOpen && (
                         <tr className="bg-[var(--bg)]">
-                          <td colSpan={7} className="p-4">
+                          <td colSpan={8} className="p-4">
                             <div className="bg-[var(--surface)] border border-[var(--line2)] rounded-xl p-4 space-y-3">
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div>
@@ -892,38 +1454,42 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
                                         </span>
                                         <StatusLabel status={variance.label} tone={variance.tone} />
                                       </div>
-                                      <label className="block space-y-0.5">
+                                      <div className="block space-y-0.5">
                                         <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--faint)]">
                                           Est. Date
                                         </span>
-                                        <input
-                                          type="date"
+                                        <DatePickerCell
+                                          compact
                                           value={m.est || ''}
-                                          onChange={(e) =>
+                                          onChange={(nextIso) =>
                                             setTimelineDraft((prev) => ({
                                               ...prev,
-                                              [st.key]: { ...prev[st.key], est: e.target.value },
+                                              [st.key]: { ...prev[st.key], est: nextIso },
                                             }))
                                           }
-                                          className="w-full px-2 py-1 text-[11px] bg-[var(--surface)] border border-[var(--line2)] rounded-md font-mono-nums"
+                                          placeholder="Est. date"
+                                          ariaLabel={`${st.label} estimated date`}
+                                          className="bg-[var(--surface)] border-[var(--line2)] rounded-md text-[11px]"
                                         />
-                                      </label>
-                                      <label className="block space-y-0.5">
+                                      </div>
+                                      <div className="block space-y-0.5">
                                         <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--faint)]">
                                           Actual Date
                                         </span>
-                                        <input
-                                          type="date"
+                                        <DatePickerCell
+                                          compact
                                           value={m.actual || ''}
-                                          onChange={(e) =>
+                                          onChange={(nextIso) =>
                                             setTimelineDraft((prev) => ({
                                               ...prev,
-                                              [st.key]: { ...prev[st.key], actual: e.target.value },
+                                              [st.key]: { ...prev[st.key], actual: nextIso },
                                             }))
                                           }
-                                          className="w-full px-2 py-1 text-[11px] bg-[var(--surface)] border border-[var(--line2)] rounded-md font-mono-nums"
+                                          placeholder="Actual date"
+                                          ariaLabel={`${st.label} actual date`}
+                                          className="bg-[var(--surface)] border-[var(--line2)] rounded-md text-[11px]"
                                         />
-                                      </label>
+                                      </div>
                                     </div>
                                   );
                                 })}
@@ -952,6 +1518,21 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
           onDelete={editing ? handleDelete : undefined}
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {!editing && allShipments.length > 0 && (
+              <div className="sm:col-span-2 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg)] border border-[var(--line)]">
+                <span className="text-[11px] text-[var(--muted)]">
+                  Speed up entry by copying buyer, vessel/port, owner &amp; note from the previous row.
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyPreviousTemplate}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--surface)] border border-[var(--line2)] text-xs font-bold text-[var(--brand-fg)] hover:border-[var(--brand)] shrink-0"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy previous row
+                </button>
+              </div>
+            )}
             {formErr && (
               <div className="sm:col-span-2 px-3 py-2 rounded-lg bg-[var(--bad-bg)] text-[var(--bad)] text-xs font-bold">
                 {formErr}
@@ -1028,26 +1609,30 @@ export const ShipmentsView: React.FC<ShipmentsViewProps> = ({
                 className="w-full px-3 py-2 text-xs border border-[var(--line2)] rounded-[10px]"
               />
             </label>
-            <label className="block">
+            <div className="block">
               <span className="block text-xs font-bold text-[var(--muted)] mb-1">Date of this stage</span>
-              <input
-                type="date"
+              <DatePickerCell
+                fullYear
                 value={form.stageDate}
-                onChange={(e) => setForm((f) => ({ ...f, stageDate: e.target.value }))}
-                className="w-full px-3 py-2 text-xs border border-[var(--line2)] rounded-[10px]"
+                onChange={(nextIso) => setForm((f) => ({ ...f, stageDate: nextIso }))}
+                placeholder="Pick stage date"
+                ariaLabel="Date of this stage"
+                className="px-3 py-2 border-[var(--line2)] rounded-[10px] bg-[var(--surface)]"
               />
-            </label>
-            <label className="block">
+            </div>
+            <div className="block">
               <span className="block text-xs font-bold text-[var(--muted)] mb-1">
                 Vessel planned for
               </span>
-              <input
-                type="date"
+              <DatePickerCell
+                fullYear
                 value={form.vesselPlan}
-                onChange={(e) => setForm((f) => ({ ...f, vesselPlan: e.target.value }))}
-                className="w-full px-3 py-2 text-xs border border-[var(--line2)] rounded-[10px]"
+                onChange={(nextIso) => setForm((f) => ({ ...f, vesselPlan: nextIso }))}
+                placeholder="Pick vessel date"
+                ariaLabel="Vessel planned date"
+                className="px-3 py-2 border-[var(--line2)] rounded-[10px] bg-[var(--surface)]"
               />
-            </label>
+            </div>
             <label className="block sm:col-span-2">
               <span className="block text-xs font-bold text-[var(--muted)] mb-1">Handled by</span>
               <select

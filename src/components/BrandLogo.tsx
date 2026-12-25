@@ -12,8 +12,10 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({ compact = false }) => {
       {!imgError ? (
         <div className="bg-white rounded-[10px] px-2 py-1 border border-[var(--line)] shrink-0 inline-flex items-center justify-center">
           <img
-            src="./assets/aistudio/image_42777674_0_256f731b.jpg"
+            src={`${import.meta.env.BASE_URL}assets/aistudio/image_42777674_0_256f731b.jpg`}
             alt="Daye Bensa"
+            loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}
             className={compact ? 'h-6 w-auto object-contain' : 'h-8 w-auto object-contain'}

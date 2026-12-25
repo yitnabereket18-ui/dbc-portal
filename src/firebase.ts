@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import type { Firestore } from 'firebase/firestore';
 import type { TeamDepartment, TeamRoleTitle } from './types/logistics';
 
 // Replace these placeholders with your Firebase project's Web App config
@@ -21,11 +21,20 @@ export const isFirebaseConfigured =
   !firebaseConfig.apiKey.startsWith('YOUR_') &&
   !firebaseConfig.projectId.startsWith('YOUR_');
 
-const app = initializeApp(firebaseConfig);
+export const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = getFirestore(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+let cachedDbPromise: Promise<Firestore> | null = null;
+export async function getDb(): Promise<Firestore> {
+  if (!cachedDbPromise) {
+    cachedDbPromise = import('firebase/firestore').then(({ getFirestore }) =>
+      getFirestore(app)
+    );
+  }
+  return cachedDbPromise;
+}
 
 export interface AllowedEmailProfile {
   name: string;
@@ -155,6 +164,10 @@ export async function testConnection(): Promise<boolean> {
     return false;
   }
   try {
+    const [{ doc, getDocFromServer }, db] = await Promise.all([
+      import('firebase/firestore'),
+      getDb(),
+    ]);
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {

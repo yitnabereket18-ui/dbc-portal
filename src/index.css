@@ -187,8 +187,171 @@
   background: linear-gradient(150deg, var(--brand-d), var(--brand));
 }
 
+@keyframes dbc-urgent-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(179, 38, 30, 0.28);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(179, 38, 30, 0);
+    transform: scale(1.015);
+  }
+}
+
+@keyframes dbc-urgent-dot-ping {
+  0% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  70%, 100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
+.dbc-urgent-pulse {
+  animation: dbc-urgent-pulse 2s ease-in-out infinite;
+}
+
+.dbc-urgent-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background-color: currentColor;
+  animation: dbc-urgent-dot-ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+@keyframes dbc-tab-fade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.dbc-tab-enter {
+  animation: dbc-tab-fade 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.dbc-tv-light {
+  --bg: #f4f7f5;
+  --surface: #ffffff;
+  --soft: #f0f5f2;
+  --line: #e1e8e4;
+  --line2: #cdd9d2;
+  --fg: #15201a;
+  --muted: #5a6a60;
+  --faint: #7e8e84;
+  --brand: #0e6b45;
+  --brand-d: #0a5236;
+  --brand-fg: #0e6b45;
+  --brand-t: #e4f3ea;
+  --brand-t2: #cfe9da;
+  --good: #0e7a4b;
+  --good-bg: #def3e7;
+  --warn: #9a6212;
+  --warn-bg: #fcf0d4;
+  --bad: #b3261e;
+  --bad-bg: #fce6e3;
+  --info: #2557b5;
+  --info-bg: #e5edfb;
+  color-scheme: light;
+}
+
+.dbc-tv-dark {
+  --bg: #0b120f;
+  --surface: #121c18;
+  --soft: #192621;
+  --line: #25362e;
+  --line2: #334a3f;
+  --fg: #edf4ef;
+  --muted: #a1b3a9;
+  --faint: #74887d;
+  --brand: #138254;
+  --brand-d: #0d623f;
+  --brand-fg: #4ade9a;
+  --brand-t: #143326;
+  --brand-t2: #1f4b38;
+  --good: #4ade9a;
+  --good-bg: #123325;
+  --warn: #fbbf24;
+  --warn-bg: #36280d;
+  --bad: #f87171;
+  --bad-bg: #3b1718;
+  --info: #60a5fa;
+  --info-bg: #162947;
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dbc-urgent-pulse,
+  .dbc-urgent-dot::after,
+  .dbc-tab-enter {
+    animation: none;
+  }
+}
+
 @media print {
+  :root,
+  .dark,
+  .dbc-tv-dark,
+  .dbc-tv-light {
+    --bg: #ffffff !important;
+    --surface: #ffffff !important;
+    --soft: #f4f7f5 !important;
+    --line: #d4ddd8 !important;
+    --line2: #b9c7c0 !important;
+    --fg: #111b15 !important;
+    --muted: #4b5a51 !important;
+    --faint: #6c7c72 !important;
+    --brand: #0e6b45 !important;
+    --brand-fg: #0e6b45 !important;
+    --brand-t: #e4f3ea !important;
+    color-scheme: light !important;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #111b15 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  aside,
+  header,
   .no-print {
     display: none !important;
+  }
+
+  main {
+    max-width: 100% !important;
+    width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .dbc-print-surface {
+    position: static !important;
+    inset: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .dbc-print-card,
+  .dbc-shadow {
+    box-shadow: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  @page {
+    size: A4 landscape;
+    margin: 10mm;
   }
 }

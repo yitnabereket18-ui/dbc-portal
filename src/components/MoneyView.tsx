@@ -13,11 +13,14 @@ import {
 import { WeeklyEntry } from '../types/logistics';
 import { DashboardComputation } from '../utils/calculations';
 import {
+  dayDiffIso,
   defaultActiveWeekId,
   extractMoney,
   formatCompactUsd,
   formatDateWithYear,
+  isIsoDate,
   loadCustomBanks,
+  parseAnyDateToIso,
   saveCustomBank,
   STANDARD_BANKS,
   todayIso,
@@ -25,16 +28,19 @@ import {
   UnifiedPaymentItem,
 } from '../utils/portalHelpers';
 import { ModalDialog, PageHeader, StatTile } from './PortalPrimitives';
+import { DatePickerCell } from './DatePickerCell';
 
 interface MoneyViewProps {
   weeks: WeeklyEntry[];
   computed: DashboardComputation;
   activeOfficerName: string;
-  onSaveWeek: (week: WeeklyEntry) => Promise<void> | void;
+  onSaveWeek: (week: WeeklyEntry, auditSummary?: string) => Promise<void> | void;
   onLogActivity: (text: string) => void;
   externalPayOpen?: boolean;
   externalCostOpen?: boolean;
   onCloseExternalModal?: () => void;
+  customBanks?: string[];
+  onAddCustomBank?: (name: string) => Promise<void> | void;
 }
 
 export const MoneyView: React.FC<MoneyViewProps> = ({
@@ -46,12 +52,18 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
   externalPayOpen,
   externalCostOpen,
   onCloseExternalModal,
+  customBanks: syncedCustomBanks,
+  onAddCustomBank,
 }) => {
   const money = useMemo(() => extractMoney(weeks, computed), [weeks, computed]);
 
   const [payModal, setPayModal] = useState(false);
   const [editPay, setEditPay] = useState<UnifiedPaymentItem | null>(null);
-  const [customBanks, setCustomBanks] = useState<string[]>(() => loadCustomBanks());
+  const [localCustomBanks, setLocalCustomBanks] = useState<string[]>(() => loadCustomBanks());
+  const customBanks = useMemo(
+    () => Array.from(new Set([...(syncedCustomBanks || []), ...localCustomBanks])),
+    [syncedCustomBanks, localCustomBanks]
+  );
   const [customBankOpen, setCustomBankOpen] = useState(false);
   const [customBankDraft, setCustomBankDraft] = useState('');
   const [payForm, setPayForm] = useState<{
@@ -276,36 +288,63 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
           <div className="py-6 text-center text-xs text-[var(--muted)]">None</div>
         ) : (
           <div className="divide-y divide-[var(--line)]">
-            {list.map((p) => (
-              <div key={p.uid} className="flex items-center gap-3 py-2.5">
-                <span
-                  className={`w-[34px] h-[34px] rounded-[10px] inline-flex items-center justify-center shrink-0 ${
-                    kind === 'overdue'
-                      ? 'bg-[var(--bad-bg)] text-[var(--bad)]'
-                      : kind === 'waiting'
-                      ? 'bg-[var(--warn-bg)] text-[var(--warn)]'
-                      : 'bg-[var(--brand-t)] text-[var(--brand-fg)]'
+            {list.map((p) => {
+              const iso = parseAnyDateToIso(p.asOf);
+              const ageDays = iso && isIsoDate(iso) ? dayDiffIso(todayIso(), iso) : null;
+              const isAgingWaiting = kind === 'waiting' && ageDays !== null && ageDays >= 7;
+              const isOverdue = kind === 'overdue';
+              return (
+                <div
+                  key={p.uid}
+                  className={`flex items-center gap-3 py-2.5 px-2 -mx-2 rounded-xl transition-colors ${
+                    isOverdue
+                      ? 'bg-[var(--bad-bg)]/35'
+                      : isAgingWaiting
+                      ? 'bg-[var(--warn-bg)]/35'
+                      : ''
                   }`}
                 >
-                  <Wallet className="w-4 h-4" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <b className="block text-[13px] font-bold text-[var(--fg)] truncate">{p.party}</b>
-                  {p.note && <small className="block text-xs text-[var(--muted)] truncate">{p.note}</small>}
+                  <span
+                    className={`w-[34px] h-[34px] rounded-[10px] inline-flex items-center justify-center shrink-0 ${
+                      isOverdue
+                        ? 'bg-[var(--bad-bg)] text-[var(--bad)]'
+                        : kind === 'waiting'
+                        ? 'bg-[var(--warn-bg)] text-[var(--warn)]'
+                        : 'bg-[var(--brand-t)] text-[var(--brand-fg)]'
+                    }`}
+                  >
+                    <Wallet className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <b className="text-[13px] font-bold text-[var(--fg)] truncate">{p.party}</b>
+                      {isOverdue && (
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--bad-bg)] border border-[var(--bad)]/30 text-[10px] font-bold text-[var(--bad)]">
+                          Overdue
+                        </span>
+                      )}
+                      {isAgingWaiting && (
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--warn-bg)] border border-[var(--warn)]/30 text-[10px] font-bold text-[var(--warn)]">
+                          {ageDays}d waiting
+                        </span>
+                      )}
+                    </div>
+                    {p.note && <small className="block text-xs text-[var(--muted)] truncate">{p.note}</small>}
+                  </div>
+                  <b className="mono text-[12.5px] text-[var(--fg)]">
+                    ${Math.round(p.amount).toLocaleString('en-US')}
+                  </b>
+                  <button
+                    type="button"
+                    onClick={() => openEditPay(p)}
+                    aria-label="Edit payment"
+                    className="p-1.5 rounded-lg text-[var(--muted)] hover:bg-[var(--soft)] hover:text-[var(--fg)]"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-                <b className="mono text-[12.5px] text-[var(--fg)]">
-                  ${Math.round(p.amount).toLocaleString('en-US')}
-                </b>
-                <button
-                  type="button"
-                  onClick={() => openEditPay(p)}
-                  aria-label="Edit payment"
-                  className="p-1.5 rounded-lg text-[var(--muted)] hover:bg-[var(--soft)] hover:text-[var(--fg)]"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -493,7 +532,10 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                     onClick={() => {
                       const clean = customBankDraft.trim();
                       if (clean) {
-                        setCustomBanks(saveCustomBank(clean));
+                        setLocalCustomBanks(saveCustomBank(clean));
+                        if (onAddCustomBank) {
+                          void onAddCustomBank(clean);
+                        }
                         setPayForm((f) => ({ ...f, party: clean }));
                       }
                       setCustomBankOpen(false);
@@ -557,15 +599,17 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                 className="w-full px-3 py-2 text-xs border border-[var(--line2)] rounded-[10px] font-mono-nums"
               />
             </label>
-            <label className="block">
+            <div className="block">
               <span className="block text-xs font-bold text-[var(--muted)] mb-1">As of date</span>
-              <input
-                type="date"
+              <DatePickerCell
+                fullYear
                 value={payForm.asOf}
-                onChange={(e) => setPayForm((f) => ({ ...f, asOf: e.target.value }))}
-                className="w-full px-3 py-2 text-xs border border-[var(--line2)] rounded-[10px]"
+                onChange={(nextIso) => setPayForm((f) => ({ ...f, asOf: nextIso }))}
+                placeholder="Pick date"
+                ariaLabel="Payment as of date"
+                className="px-3 py-2 border-[var(--line2)] rounded-[10px] bg-[var(--surface)]"
               />
-            </label>
+            </div>
             <label className="block sm:col-span-2">
               <span className="block text-xs font-bold text-[var(--muted)] mb-1">Note</span>
               <input
@@ -595,15 +639,17 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                 {costErr}
               </div>
             )}
-            <label className="block">
+            <div className="block">
               <span className="block text-xs font-bold text-[var(--muted)] mb-1">Date</span>
-              <input
-                type="date"
+              <DatePickerCell
+                fullYear
                 value={costForm.date}
-                onChange={(e) => setCostForm((f) => ({ ...f, date: e.target.value }))}
-                className="w-full px-3 py-2 text-xs border border-[var(--line2)] rounded-[10px]"
+                onChange={(nextIso) => setCostForm((f) => ({ ...f, date: nextIso }))}
+                placeholder="Pick date"
+                ariaLabel="Cost date"
+                className="px-3 py-2 border-[var(--line2)] rounded-[10px] bg-[var(--surface)]"
               />
-            </label>
+            </div>
             <label className="block">
               <span className="block text-xs font-bold text-[var(--muted)] mb-1">
                 Contract / shipment no.

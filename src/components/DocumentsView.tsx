@@ -3,12 +3,14 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  Copy,
   FileText,
   Pencil,
   Plus,
   Save,
   Ship,
   Trash2,
+  X,
 } from 'lucide-react';
 import { LocalDocMeta, ShipmentStage, WeeklyEntry } from '../types/logistics';
 import {
@@ -25,22 +27,26 @@ import {
   findOfficer,
   formatShortDate,
   isIsoDate,
+  syncEscalationActions,
   todayIso,
   UnifiedDocTask,
   UnifiedShipmentItem,
 } from '../utils/portalHelpers';
 import { ModalDialog, OfficerAvatar, PageHeader, StatTile } from './PortalPrimitives';
+import { DatePickerCell } from './DatePickerCell';
 import { StatusLabel } from './StatusText';
 
 interface DocumentsViewProps {
   weeks: WeeklyEntry[];
   docMeta: Record<string, LocalDocMeta>;
   activeOfficerName: string;
-  onSaveWeek: (week: WeeklyEntry) => Promise<void> | void;
+  onSaveWeek: (week: WeeklyEntry, auditSummary?: string) => Promise<void> | void;
   onSaveDocMeta: (key: string, meta: LocalDocMeta) => void;
   onLogActivity: (text: string) => void;
   externalModalOpen?: boolean;
   onCloseExternalModal?: () => void;
+  onOpenActions?: () => void;
+  onInspectContract?: (contractNo: string) => void;
 }
 
 type DocFilter = 'waiting' | DocTypeLabel | 'done';
@@ -55,12 +61,21 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   onLogActivity,
   externalModalOpen,
   onCloseExternalModal,
+  onOpenActions,
+  onInspectContract,
 }) => {
   const [filter, setFilter] = useState<DocFilter>('waiting');
   const [stageFilter, setStageFilter] = useState<DocStageFilter>('all');
+  const [agingOnly, setAgingOnly] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<UnifiedDocTask | null>(null);
   const [formErr, setFormErr] = useState('');
+
+  // Multi-select bulk actions & inline note quick-edit
+  const [selectedUids, setSelectedUids] = useState<Set<string>>(() => new Set());
+  const [bulkOwner, setBulkOwner] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [inlineNoteEdit, setInlineNoteEdit] = useState<{ uid: string; value: string } | null>(null);
 
   // Week selector & draft state for Documentation Team Operations (Bontu · George)
   const sortedWeeks = useMemo(() => [...weeks].sort((a, b) => a.order - b.order), [weeks]);
@@ -112,14 +127,52 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
             .slice(0, 25),
         },
       };
-      await onSaveWeek(cleaned);
+      const { nextWeek, addedLabels } = syncEscalationActions(cleaned, activeOfficerName);
+      const summary =
+        addedLabels.length > 0
+          ? `Saved Documentation Ops (Wk ${cleaned.weekNo}) + escalated ${addedLabels.join(', ')}`
+          : `Saved Documentation Ops (Wk ${cleaned.weekNo})`;
+      await onSaveWeek(nextWeek, summary);
       setOpsDirty(false);
-      setOpsSavedMsg(`Saved Wk ${cleaned.weekNo}`);
+      setOpsSavedMsg(
+        addedLabels.length > 0
+          ? `Saved Wk ${cleaned.weekNo} · Added to Actions`
+          : `Saved Wk ${cleaned.weekNo}`
+      );
       onLogActivity(`${activeOfficerName} saved Documentation Ops for Wk ${cleaned.weekNo}`);
     } finally {
       setOpsSaving(false);
     }
   };
+
+  const opsRuleOf3Check = useMemo(
+    () => (opsDraft ? syncEscalationActions(opsDraft, activeOfficerName) : null),
+    [opsDraft, activeOfficerName]
+  );
+
+  // Directly auto-add Rule of 3 escalation to Actions as soon as B/L corrections hit 3+
+  const autoRule3Ref = React.useRef<string>('');
+  useEffect(() => {
+    if (!opsDraft || !opsRuleOf3Check?.ruleOf3Triggered) return;
+    if (opsRuleOf3Check.addedLabels.includes('Rule of 3 B/L escalation')) {
+      const signature = `${opsDraft.id}:r3:${opsRuleOf3Check.ruleOf3Count}`;
+      if (autoRule3Ref.current === signature) return;
+      autoRule3Ref.current = signature;
+      const timer = setTimeout(() => {
+        void onSaveWeek(
+          opsRuleOf3Check.nextWeek,
+          `Auto-escalated Rule of 3 (${opsRuleOf3Check.ruleOf3Count} B/L corrections in Wk ${opsDraft.weekNo})`
+        );
+        setOpsDraft(structuredClone(opsRuleOf3Check.nextWeek));
+        setOpsSavedMsg(`Rule of 3 auto-added to Actions`);
+        onLogActivity(
+          `Rule of 3 auto-added to Actions (${opsRuleOf3Check.ruleOf3Count} B/L corrections, Wk ${opsDraft.weekNo})`
+        );
+      }, 450);
+      return () => clearTimeout(timer);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opsDraft?.id, opsRuleOf3Check?.ruleOf3Triggered, opsRuleOf3Check?.ruleOf3Count]);
 
   const [form, setForm] = useState<{
     contract: string;
@@ -188,14 +241,23 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
   const blCorrCount = countType('B/L correction');
   const today = todayIso();
 
+  const agingCount = useMemo(
+    () =>
+      waitingDocs.filter((d) => isIsoDate(d.raised) && dayDiffIso(today, d.raised) >= 7).length,
+    [waitingDocs, today]
+  );
+
   const rows = useMemo(() => {
     return allDocs
       .filter((d) => {
         if (filter === 'done') return d.status === 'done';
-        return d.status === 'waiting' && (filter === 'waiting' || d.type === filter);
+        if (d.status !== 'waiting') return false;
+        if (filter !== 'waiting' && d.type !== filter) return false;
+        if (agingOnly && (!isIsoDate(d.raised) || dayDiffIso(today, d.raised) < 7)) return false;
+        return true;
       })
       .sort((a, b) => a.raised.localeCompare(b.raised));
-  }, [allDocs, filter]);
+  }, [allDocs, filter, agingOnly, today]);
 
   const openNew = () => {
     setEditing(null);
@@ -236,6 +298,198 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [externalModalOpen]);
+
+  const handleCopyPreviousTask = () => {
+    const latest = [...allDocs].reverse().find((d) => d.contract.trim()) || allDocs[allDocs.length - 1];
+    if (!latest) return;
+    setForm((f) => ({
+      ...f,
+      type: latest.type,
+      owner: latest.owner || f.owner,
+      note: latest.note || '',
+    }));
+  };
+
+  // Multi-select helpers (only for waiting docs)
+  const visibleWaitingRows = useMemo(
+    () => rows.filter((d) => d.status === 'waiting'),
+    [rows]
+  );
+  const allVisibleWaitingSelected =
+    visibleWaitingRows.length > 0 && visibleWaitingRows.every((d) => selectedUids.has(d.uid));
+
+  const toggleSelectAllWaiting = () => {
+    if (allVisibleWaitingSelected) {
+      setSelectedUids(new Set());
+    } else {
+      setSelectedUids(new Set(visibleWaitingRows.map((d) => d.uid)));
+    }
+  };
+
+  const toggleSelectOneDoc = (uid: string) => {
+    setSelectedUids((prev) => {
+      const next = new Set(prev);
+      if (next.has(uid)) next.delete(uid);
+      else next.add(uid);
+      return next;
+    });
+  };
+
+  const handleBulkMarkDone = async () => {
+    const targets = waitingDocs.filter((d) => selectedUids.has(d.uid));
+    if (targets.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      const byWeek = new Map<string, UnifiedDocTask[]>();
+      targets.forEach((d) => {
+        const list = byWeek.get(d.weekId) || [];
+        list.push(d);
+        byWeek.set(d.weekId, list);
+      });
+
+      const doneDate = todayIso();
+      for (const [weekId, items] of byWeek.entries()) {
+        const wk = weeks.find((w) => w.id === weekId);
+        if (!wk) continue;
+        const next = structuredClone(wk);
+
+        // Remove waiting items from highest index to lowest per groupKey to avoid index shift
+        const waitingItems = items
+          .filter((d) => d.source === 'waiting' && d.groupKey)
+          .sort((a, b) => b.index - a.index);
+        for (const d of waitingItems) {
+          const gKey = d.groupKey!;
+          if (next.docsWaiting[gKey]?.[d.index] !== undefined) {
+            next.docsWaiting[gKey].splice(d.index, 1);
+            next.docsToSend.push({
+              lastWeekPlan: d.contract,
+              sentDate: doneDate,
+              nextWeekPlan: d.contract,
+              status: 'Done',
+              type: d.type,
+              owner: d.owner,
+              raised: d.raised,
+              doneAt: doneDate,
+              note: d.note,
+            });
+          }
+          onSaveDocMeta(docMetaKey(d.contract, d.type), {
+            owner: d.owner,
+            raised: d.raised,
+            note: d.note,
+            doneAt: doneDate,
+          });
+        }
+
+        // Mark toSend rows as Done in-place
+        items
+          .filter((d) => d.source === 'toSend')
+          .forEach((d) => {
+            if (next.docsToSend[d.index]) {
+              next.docsToSend[d.index] = {
+                ...next.docsToSend[d.index],
+                sentDate: doneDate,
+                status: 'Done',
+                doneAt: doneDate,
+              };
+            }
+            onSaveDocMeta(docMetaKey(d.contract, d.type), {
+              owner: d.owner,
+              raised: d.raised,
+              note: d.note,
+              doneAt: doneDate,
+            });
+          });
+
+        await onSaveWeek(next);
+      }
+
+      onLogActivity(`${activeOfficerName} bulk marked ${targets.length} document task(s) done`);
+      setSelectedUids(new Set());
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkAssignOwner = async () => {
+    if (!bulkOwner) return;
+    const targets = waitingDocs.filter((d) => selectedUids.has(d.uid));
+    if (targets.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      const byWeek = new Map<string, UnifiedDocTask[]>();
+      targets.forEach((d) => {
+        onSaveDocMeta(docMetaKey(d.contract, d.type), {
+          owner: bulkOwner,
+          raised: d.raised,
+          note: d.note,
+        });
+        if (d.source === 'toSend') {
+          const list = byWeek.get(d.weekId) || [];
+          list.push(d);
+          byWeek.set(d.weekId, list);
+        }
+      });
+
+      for (const [weekId, items] of byWeek.entries()) {
+        const wk = weeks.find((w) => w.id === weekId);
+        if (!wk) continue;
+        const next = structuredClone(wk);
+        items.forEach((d) => {
+          if (next.docsToSend[d.index]) {
+            next.docsToSend[d.index] = { ...next.docsToSend[d.index], owner: bulkOwner };
+          }
+        });
+        await onSaveWeek(next);
+      }
+
+      onLogActivity(`${activeOfficerName} bulk assigned ${targets.length} document task(s) to ${bulkOwner}`);
+      setBulkOwner('');
+      setSelectedUids(new Set());
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const commitInlineNote = async (d: UnifiedDocTask) => {
+    if (!inlineNoteEdit || inlineNoteEdit.uid !== d.uid) return;
+    const nextNote = inlineNoteEdit.value.trim();
+    setInlineNoteEdit(null);
+    if ((d.note || '') === nextNote) return;
+
+    onSaveDocMeta(docMetaKey(d.contract, d.type), {
+      owner: d.owner,
+      raised: d.raised,
+      note: nextNote,
+      ...(d.doneAt ? { doneAt: d.doneAt } : {}),
+    });
+
+    if (d.source === 'toSend') {
+      const wk = weeks.find((w) => w.id === d.weekId);
+      if (wk && wk.docsToSend[d.index]) {
+        const next = structuredClone(wk);
+        next.docsToSend[d.index] = { ...next.docsToSend[d.index], note: nextNote };
+        await onSaveWeek(next);
+      }
+    }
+    onLogActivity(`${activeOfficerName} updated note for ${d.contract} (${d.type})`);
+  };
+
+  // Keyboard shortcut: Ctrl+S / Cmd+S saves open modal or dirty Documentation Ops week
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (modalOpen) {
+          void handleSave();
+        } else if (opsDirty && !opsSaving) {
+          void handleSaveOpsWeek();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   const getTargetWaitingWeek = (preferredWeekId?: string): WeeklyEntry | undefined => {
     if (preferredWeekId) return weeks.find((w) => w.id === preferredWeekId);
@@ -616,12 +870,96 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
         </div>
       )}
 
+      {/* Contextual Bulk Action Bar for Waiting Docs */}
+      {selectedUids.size > 0 && filter !== 'done' && (
+        <div className="bg-[var(--brand-t)] border border-[var(--brand)]/35 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 dbc-shadow">
+          <div className="flex items-center gap-2 text-xs font-extrabold text-[var(--brand-fg)]">
+            <Check className="w-4 h-4" />
+            <span>
+              {selectedUids.size} document task{selectedUids.size === 1 ? '' : 's'} selected
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={handleBulkMarkDone}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--good)] text-white text-xs font-bold hover:opacity-90 disabled:opacity-50"
+            >
+              <Check className="w-3.5 h-3.5" />
+              Mark All Done ({selectedUids.size})
+            </button>
+            <div className="inline-flex items-center gap-1.5 pl-1 border-l border-[var(--brand)]/25">
+              <select
+                aria-label="Bulk assign document owner"
+                value={bulkOwner}
+                onChange={(e) => setBulkOwner(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--line2)] text-xs font-semibold text-[var(--fg)]"
+              >
+                <option value="">Assign owner...</option>
+                {ACTION_OWNERS.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!bulkOwner || bulkBusy}
+                onClick={handleBulkAssignOwner}
+                className="px-2.5 py-1.5 rounded-lg bg-[var(--brand)] text-white text-xs font-bold hover:bg-[var(--brand-d)] disabled:opacity-40"
+              >
+                Apply
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedUids(new Set())}
+              className="p-1.5 rounded-lg text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--fg)]"
+              aria-label="Clear selection"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Waiting Docs Table */}
       <div className="bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-2 dbc-shadow">
+        {agingCount > 0 && filter !== 'done' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 mb-1 rounded-xl bg-[var(--bad-bg)]/45 border border-[var(--bad)]/25 text-xs">
+            <span className="font-bold text-[var(--bad)] inline-flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              {agingCount} document{agingCount === 1 ? '' : 's'} waiting 7+ days — highlighted below
+            </span>
+            <button
+              type="button"
+              onClick={() => setAgingOnly((v) => !v)}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                agingOnly
+                  ? 'bg-[var(--bad)] text-white border-[var(--bad)]'
+                  : 'bg-[var(--surface)] text-[var(--fg)] border-[var(--bad)]/35 hover:bg-[var(--soft)]'
+              }`}
+            >
+              {agingOnly ? 'Showing 7d+ only · Show all' : `Filter Aging 7d+ (${agingCount})`}
+            </button>
+          </div>
+        )}
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[660px] border-collapse">
+          <table className="w-full min-w-[700px] border-collapse">
             <thead>
               <tr className="border-b border-[var(--line)]">
+                {filter !== 'done' && (
+                  <th className="w-9 px-2.5 py-2.5 text-center">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleWaitingSelected}
+                      onChange={toggleSelectAllWaiting}
+                      aria-label="Select all waiting documents"
+                      className="accent-[var(--brand)] cursor-pointer"
+                    />
+                  </th>
+                )}
                 <th className="text-left text-[10.5px] font-bold uppercase tracking-[0.1em] text-[var(--faint)] px-3 py-2.5">
                   Contract
                 </th>
@@ -643,7 +981,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
             <tbody className="divide-y divide-[var(--line)]">
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-[var(--muted)]">
+                  <td colSpan={filter !== 'done' ? 7 : 6} className="py-10 text-center text-[var(--muted)]">
                     <b className="block text-[15px] text-[var(--fg)] mb-1">
                       {filter === 'done' ? 'Nothing marked done yet' : 'Nothing waiting'}
                     </b>
@@ -655,18 +993,51 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
               ) : (
                 rows.map((d) => {
                   const days = isIsoDate(d.raised) ? dayDiffIso(today, d.raised) : null;
+                  const isAging = d.status === 'waiting' && days !== null && days >= 7;
                   const tone =
                     d.type === 'B/L correction'
                       ? 'warn'
                       : d.type === 'Send to bank'
                       ? 'info'
                       : 'neutral';
+                  const isSelected = selectedUids.has(d.uid);
                   return (
-                    <tr key={d.uid} className="hover:bg-[var(--soft)] transition-colors">
+                    <tr
+                      key={d.uid}
+                      className={`transition-colors ${
+                        isSelected
+                          ? 'bg-[var(--brand-t)]/35'
+                          : isAging
+                          ? 'bg-[var(--bad-bg)]/35 hover:bg-[var(--bad-bg)]/50'
+                          : 'hover:bg-[var(--soft)]'
+                      }`}
+                    >
+                      {filter !== 'done' && (
+                        <td className="px-2.5 py-3 text-center">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectOneDoc(d.uid)}
+                            aria-label={`Select document task ${d.contract}`}
+                            className="accent-[var(--brand)] cursor-pointer"
+                          />
+                        </td>
+                      )}
                       <td className="px-3 py-3">
-                        <span className="mono text-[12.5px] font-semibold text-[var(--fg)]">
-                          {d.contract}
-                        </span>
+                        {onInspectContract ? (
+                          <button
+                            type="button"
+                            onClick={() => onInspectContract(d.contract)}
+                            className="mono text-[12.5px] font-semibold text-[var(--brand-fg)] hover:underline text-left"
+                            title="Open unified contract timeline drawer"
+                          >
+                            {d.contract}
+                          </button>
+                        ) : (
+                          <span className="mono text-[12.5px] font-semibold text-[var(--fg)]">
+                            {d.contract}
+                          </span>
+                        )}
                         <small className="block text-[11px] text-[var(--faint)]">Wk {d.weekNo}</small>
                       </td>
                       <td className="px-3 py-3">
@@ -687,8 +1058,13 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                           '–'
                         ) : (
                           <span>
-                            <span className={days >= 7 ? 'text-[var(--bad)] font-bold' : 'text-[var(--fg)]'}>
+                            <span className={isAging ? 'text-[var(--bad)] font-bold inline-flex items-center gap-1.5 flex-wrap' : 'text-[var(--fg)]'}>
                               {days} day{days === 1 ? '' : 's'}
+                              {isAging && (
+                                <span className="px-1.5 py-0.5 rounded bg-[var(--bad-bg)] border border-[var(--bad)]/30 text-[10px] font-bold text-[var(--bad)]">
+                                  Aging
+                                </span>
+                              )}
                             </span>
                             <small className="block text-xs text-[var(--muted)]">
                               since {formatShortDate(d.raised)}
@@ -697,7 +1073,34 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                         )}
                       </td>
                       <td className="px-3 py-3">
-                        <small className="text-xs text-[var(--muted)]">{d.note || '—'}</small>
+                        {inlineNoteEdit?.uid === d.uid ? (
+                          <input
+                            autoFocus
+                            type="text"
+                            value={inlineNoteEdit.value}
+                            placeholder="Add quick note..."
+                            onChange={(e) =>
+                              setInlineNoteEdit({ uid: d.uid, value: e.target.value })
+                            }
+                            onBlur={() => void commitInlineNote(d)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void commitInlineNote(d);
+                              if (e.key === 'Escape') setInlineNoteEdit(null);
+                            }}
+                            className="w-full min-w-[140px] max-w-[220px] px-2 py-1 text-xs border border-[var(--brand)] rounded bg-[var(--surface)] focus:outline-none"
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setInlineNoteEdit({ uid: d.uid, value: d.note || '' })
+                            }
+                            className="text-left text-xs text-[var(--muted)] hover:text-[var(--brand-fg)] hover:underline max-w-[220px] truncate block"
+                            title="Click to quick-edit note"
+                          >
+                            {d.note || '+ Add note'}
+                          </button>
+                        )}
                       </td>
                       <td className="px-3 py-3">
                         <div className="flex items-center justify-end gap-1.5 flex-wrap">
@@ -747,7 +1150,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                 Documentation Team Operations (Bontu · George)
               </h3>
               <p className="text-xs text-[var(--muted)]">
-                D. Vessel Status · E. Docs Waiting · F. Docs To Be Sent
+                E. Vessel Status · F. Docs Waiting · G. Docs To Be Sent
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
@@ -797,11 +1200,35 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
             </div>
           </div>
 
-          {/* D1 & D2 Vessels */}
+          {opsRuleOf3Check?.ruleOf3Triggered && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[var(--bad-bg)] border border-[var(--bad)]/30 text-xs">
+              <div className="flex items-center gap-2 text-[var(--bad)] font-bold">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  Rule of 3 Alert: {opsRuleOf3Check.ruleOf3Count} B/L corrections in Week{' '}
+                  {opsDraft.weekNo}.{' '}
+                  {opsRuleOf3Check.ruleOf3HasAction
+                    ? 'Automatically added to Actions tab.'
+                    : 'Auto-adding to Actions...'}
+                </span>
+              </div>
+              {onOpenActions && (
+                <button
+                  type="button"
+                  onClick={onOpenActions}
+                  className="px-2.5 py-1 rounded-lg border border-[var(--bad)]/40 bg-[var(--surface)] text-xs font-bold text-[var(--fg)] hover:bg-[var(--soft)] whitespace-nowrap"
+                >
+                  View Actions
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* E1 & E2 Vessels */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-[var(--fg)]">D1. Vessel Loaded</span>
+                <span className="text-xs font-semibold text-[var(--fg)]">E1. Vessel Loaded</span>
                 <button
                   type="button"
                   disabled={opsDraft.vesselsLoaded.length >= 25}
@@ -834,18 +1261,19 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                     placeholder="Contract"
                     className="col-span-5 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md"
                   />
-                  <input
-                    type="text"
+                  <DatePickerCell
+                    compact
                     value={row.dateLoaded}
-                    onChange={(e) =>
+                    onChange={(nextIso) =>
                       updateOpsDraft((w) => {
                         const next = [...w.vesselsLoaded];
-                        next[idx] = { ...next[idx], dateLoaded: e.target.value };
+                        next[idx] = { ...next[idx], dateLoaded: nextIso };
                         return { ...w, vesselsLoaded: next };
                       })
                     }
                     placeholder="Date loaded"
-                    className="col-span-3 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md"
+                    ariaLabel="Vessel date loaded"
+                    className="col-span-3 rounded-md"
                   />
                   <input
                     type="text"
@@ -878,7 +1306,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-[var(--fg)]">D2. Vessel Planned</span>
+                <span className="text-xs font-semibold text-[var(--fg)]">E2. Vessel Planned</span>
                 <button
                   type="button"
                   disabled={opsDraft.vesselsPlanned.length >= 25}
@@ -911,18 +1339,19 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                     placeholder="Shipment"
                     className="col-span-5 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md"
                   />
-                  <input
-                    type="text"
+                  <DatePickerCell
+                    compact
                     value={row.plannedDate}
-                    onChange={(e) =>
+                    onChange={(nextIso) =>
                       updateOpsDraft((w) => {
                         const next = [...w.vesselsPlanned];
-                        next[idx] = { ...next[idx], plannedDate: e.target.value };
+                        next[idx] = { ...next[idx], plannedDate: nextIso };
                         return { ...w, vesselsPlanned: next };
                       })
                     }
                     placeholder="Planned date"
-                    className="col-span-3 px-2 py-1 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-md"
+                    ariaLabel="Vessel planned date"
+                    className="col-span-3 rounded-md"
                   />
                   <input
                     type="text"
@@ -954,7 +1383,7 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
             </div>
           </div>
 
-          {/* E. Docs Waiting (Individual contract inputs with + Add button) */}
+          {/* F. Docs Waiting (Individual contract inputs with + Add button) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-3 border-t border-[var(--line)]">
             {(
               [
@@ -1038,10 +1467,10 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
             })}
           </div>
 
-            {/* F. Docs To Be Sent */}
+            {/* G. Docs To Be Sent */}
             <div className="space-y-2 pt-3 border-t border-[var(--line)]">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-[var(--fg)]">F. Docs To Be Sent</span>
+                <span className="text-xs font-semibold text-[var(--fg)]">G. Docs To Be Sent</span>
                 <button
                   type="button"
                   disabled={opsDraft.docsToSend.length >= 25}
@@ -1086,18 +1515,18 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                       placeholder="Last week plan"
                       className="sm:col-span-3 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
                     />
-                    <input
-                      type="text"
+                    <DatePickerCell
                       value={row.sentDate}
-                      onChange={(e) =>
+                      onChange={(nextIso) =>
                         updateOpsDraft((w) => {
                           const next = [...w.docsToSend];
-                          next[idx] = { ...next[idx], sentDate: e.target.value };
+                          next[idx] = { ...next[idx], sentDate: nextIso };
                           return { ...w, docsToSend: next };
                         })
                       }
-                      placeholder="Sent date / doc"
-                      className="sm:col-span-2 px-2.5 py-1.5 text-xs bg-[var(--bg)] border border-[var(--line)] rounded-lg"
+                      placeholder="Sent date"
+                      ariaLabel="Document sent date"
+                      className="sm:col-span-2"
                     />
                     <input
                       type="text"
@@ -1167,6 +1596,21 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
           onDelete={editing ? handleDelete : undefined}
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {!editing && allDocs.length > 0 && (
+              <div className="sm:col-span-2 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg)] border border-[var(--line)]">
+                <span className="text-[11px] text-[var(--muted)]">
+                  Copy document type, owner &amp; note from the previous task.
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyPreviousTask}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--surface)] border border-[var(--line2)] text-xs font-bold text-[var(--brand-fg)] hover:border-[var(--brand)] shrink-0"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy previous task
+                </button>
+              </div>
+            )}
             {formErr && (
               <div className="sm:col-span-2 px-3 py-2 rounded-lg bg-[var(--bad-bg)] text-[var(--bad)] text-xs font-bold">
                 {formErr}
@@ -1212,15 +1656,17 @@ export const DocumentsView: React.FC<DocumentsViewProps> = ({
                 ))}
               </select>
             </label>
-            <label className="block">
+            <div className="block">
               <span className="block text-xs font-bold text-[var(--muted)] mb-1">Waiting since</span>
-              <input
-                type="date"
+              <DatePickerCell
+                fullYear
                 value={form.raised}
-                onChange={(e) => setForm((f) => ({ ...f, raised: e.target.value }))}
-                className="w-full px-3 py-2 text-xs border border-[var(--line2)] rounded-[10px]"
+                onChange={(nextIso) => setForm((f) => ({ ...f, raised: nextIso }))}
+                placeholder="Pick date"
+                ariaLabel="Waiting since date"
+                className="px-3 py-2 border-[var(--line2)] rounded-[10px] bg-[var(--surface)]"
               />
-            </label>
+            </div>
             <label className="block sm:col-span-2">
               <span className="block text-xs font-bold text-[var(--muted)] mb-1">Note</span>
               <textarea

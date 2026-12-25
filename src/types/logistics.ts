@@ -26,6 +26,14 @@ export interface WorkspaceConfig {
   atRiskThreshold: number;
   ownerId: string;
   seeded: boolean;
+  customBanks?: string[];
+  customLogisticsStatuses?: string[];
+}
+
+export interface AuditTrailEntry {
+  at: string;
+  who: string;
+  summary: string;
 }
 
 export interface WorkspaceMember {
@@ -147,6 +155,9 @@ export interface ClueRow {
   certNo: string;
   remark: string;
   owner?: string;
+  entryKind?: 'clue' | 'assignment';
+  status?: string;
+  statusDate?: string;
 }
 
 export interface VesselLoadedRow {
@@ -237,6 +248,7 @@ export interface WeeklyEntry {
   costs: CostEntry[];
   staggerWeeklyContainers: Record<string, number | null>;
   staggerWeeklyDocs: Record<string, number | null>;
+  auditTrail?: AuditTrailEntry[];
   updatedBy: string;
 }
 

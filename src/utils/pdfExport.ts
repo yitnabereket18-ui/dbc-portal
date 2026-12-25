@@ -463,7 +463,7 @@ export function exportWeeklyMinutesPdf(params: {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(13, 74, 46);
-  doc.text('D–F. Documentation Queue (Bontu · George)', 14, y);
+  doc.text('E–G. Documentation Queue (Bontu · George)', 14, y);
   autoTable(doc, {
     startY: y + 2.5,
     margin: { left: 14, right: 14 },
@@ -604,4 +604,103 @@ export function exportWeeklyMinutesPdf(params: {
 
 function todayIsoSafe(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+export function exportFilteredShipmentsPdf(params: {
+  shipments: Array<{
+    contractNo: string;
+    buyer: string;
+    certNo: string;
+    containers: number | null;
+    stage: string;
+    weekNo: number;
+    stageDate: string;
+    vesselPlan: string;
+    owner: string;
+    logisticsStatus?: string;
+    remark: string;
+  }>;
+  filterSummary?: string;
+  preparedBy?: string;
+}): void {
+  const { shipments, filterSummary, preparedBy } = params;
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' }) as LastAutoTableDoc;
+  const pageWidth = doc.internal.pageSize.getWidth();
+
+  const totalContainers = shipments.reduce((sum, s) => sum + (s.containers || 0), 0);
+  const subtitle = [
+    filterSummary || 'All filtered shipments',
+    `${shipments.length} contract${shipments.length === 1 ? '' : 's'} · ${totalContainers} containers`,
+    preparedBy ? `Prepared by: ${preparedBy}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  let y = addHeaderBanner(doc, 'Filtered Shipments & Contracts Report', subtitle);
+
+  const stageCounts = shipments.reduce<Record<string, number>>((acc, s) => {
+    acc[s.stage] = (acc[s.stage] || 0) + 1;
+    return acc;
+  }, {});
+
+  const chips = [
+    ['TOTAL CONTRACTS', String(shipments.length)],
+    ['TOTAL CONTAINERS', totalContainers.toLocaleString('en-US')],
+    ['UPCOMING (CLUE)', String(stageCounts.clue || 0)],
+    ['LOADED', String(stageCounts.loaded || 0)],
+    ['ON VESSEL', String(stageCounts.vessel || 0)],
+    ['DOCS SENT / PAID', String((stageCounts.sent || 0) + (stageCounts.paid || 0))],
+  ];
+
+  const marginX = 14;
+  const gap = 3;
+  const w = (pageWidth - marginX * 2 - gap * (chips.length - 1)) / chips.length;
+  chips.forEach(([label, val], i) => {
+    const x = marginX + i * (w + gap);
+    doc.setFillColor(244, 247, 245);
+    doc.setDrawColor(212, 221, 216);
+    doc.roundedRect(x, y, w, 16, 1.8, 1.8, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.5);
+    doc.setTextColor(90, 106, 96);
+    doc.text(label, x + 3, y + 5);
+    doc.setFontSize(12);
+    doc.setTextColor(13, 74, 46);
+    doc.text(val, x + 3, y + 12.2);
+  });
+  y += 22;
+
+  const stageLabel = (st: string) => {
+    if (st === 'clue') return 'Upcoming';
+    if (st === 'loaded') return 'Loaded';
+    if (st === 'vessel') return 'On vessel';
+    if (st === 'sent') return 'Docs sent';
+    if (st === 'paid') return 'Paid';
+    return st;
+  };
+
+  autoTable(doc, {
+    startY: y,
+    margin: { left: 14, right: 14 },
+    styles: { fontSize: 7.5, cellPadding: 2, textColor: [21, 32, 26], overflow: 'linebreak' },
+    headStyles: { fillColor: [13, 74, 46], textColor: [255, 255, 255], fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [248, 250, 249] },
+    head: [
+      ['Contract', 'Buyer', 'Cert', 'Cont.', 'Stage', 'Week', 'Stage Date', 'Vessel / Port', 'Officer', 'Status / Note'],
+    ],
+    body: shipments.map((s) => [
+      s.contractNo || '—',
+      s.buyer || '—',
+      s.certNo || '—',
+      s.containers !== null ? String(s.containers) : '—',
+      stageLabel(s.stage),
+      `Wk ${s.weekNo}`,
+      s.stageDate || '—',
+      s.vesselPlan || '—',
+      s.owner || '—',
+      [s.logisticsStatus, s.remark].filter(Boolean).join(' · ') || '—',
+    ]),
+  });
+
+  doc.save(`dbc-shipments-filtered-${todayIsoSafe()}.pdf`);
 }

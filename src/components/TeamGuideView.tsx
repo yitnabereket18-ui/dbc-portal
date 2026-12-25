@@ -20,7 +20,7 @@ import {
   WorkspaceMember,
 } from '../types/logistics';
 import { DIRECTOR_PROFILE, TEAM_ROSTER } from '../data/initialWorkbook';
-import { LocalWorkbookSnapshot } from '../services/workbookService';
+import type { LocalWorkbookSnapshot } from '../services/localWorkbook';
 import {
   extractActions,
   extractDocTasks,
@@ -30,6 +30,7 @@ import {
 } from '../utils/portalHelpers';
 import { OfficerAvatar, PageHeader } from './PortalPrimitives';
 import { StatusLabel } from './StatusText';
+import { TeamScorecard } from './TeamScorecard';
 
 interface TeamGuideViewProps {
   workspace: WorkspaceConfig;
@@ -213,6 +214,9 @@ export const TeamGuideView: React.FC<TeamGuideViewProps> = ({
           {statusMessage}
         </div>
       )}
+
+      {/* Full Team Workload & Completion Scorecard */}
+      <TeamScorecard weeks={weeks} docMeta={docMeta} />
 
       {/* Grouped Team Cards */}
       <div className="space-y-4">

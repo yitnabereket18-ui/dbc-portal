@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -23,6 +23,7 @@ import {
   Palette,
   Plus,
   RefreshCw,
+  Search,
   ShieldAlert,
   Sun,
   Users,
@@ -36,7 +37,6 @@ import {
   isAllowedEmail,
   isFirebaseConfigured,
   normalizeEmail,
-  testConnection,
 } from './firebase';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -68,11 +68,8 @@ import {
   exportStandaloneHtmlReport,
 } from './utils/calculations';
 import {
-  exportDashboardPdf,
-  exportExecutiveReviewsPdf,
-} from './utils/pdfExport';
-import {
   ALL_PARTICIPANTS,
+  appendAuditEntry,
   computePortalAlerts,
   dayDiffIso,
   exportShipmentsCsv,
@@ -82,40 +79,53 @@ import {
   findOfficer,
   findOfficerByEmail,
   isIsoDate,
+  loadCustomBanks,
+  loadCustomLogisticsStatuses,
+  mergeUniqueStrings,
   parseMeetingIso,
+  saveCustomBank,
+  saveCustomLogisticsStatus,
+  syncEscalationActions,
   todayIso,
 } from './utils/portalHelpers';
 import {
-  addWeekCommentCloud,
-  createInviteCloud,
-  deleteInviteCloud,
-  deleteWeekCommentCloud,
-  ensureWorkspaceAndMembership,
-  importWorkbookSnapshotToCloud,
   loadLocalWorkbook,
-  LocalWorkbookSnapshot,
   saveLocalWorkbook,
-  saveMonthlyPlanCloud,
-  savePeriodReviewCloud,
-  saveThresholdsCloud,
-  saveWeeklyEntryCloud,
-  subscribeWeekComments,
-  subscribeWorkbook,
-  toggleCommentResolvedCloud,
-  updateMyMemberProfileCloud,
-} from './services/workbookService';
+  type LocalWorkbookSnapshot,
+} from './services/localWorkbook';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { DirectorSummaryView } from './components/DirectorSummaryView';
-import { HomeView } from './components/HomeView';
-import { ShipmentsView } from './components/ShipmentsView';
-import { DocumentsView } from './components/DocumentsView';
-import { MoneyView } from './components/MoneyView';
-import { ActionsView } from './components/ActionsView';
-import { MeetingsView } from './components/MeetingsView';
-import { PlanTargetsView } from './components/PlanTargetsView';
-import { TeamGuideView } from './components/TeamGuideView';
 import { BrandLogo } from './components/BrandLogo';
+import { ContractDetailDrawer } from './components/ContractDetailDrawer';
+import { GlobalContractSearch } from './components/GlobalContractSearch';
 import { ModalDialog, OfficerAvatar } from './components/PortalPrimitives';
+
+const DirectorSummaryView = lazy(() =>
+  import('./components/DirectorSummaryView').then((m) => ({ default: m.DirectorSummaryView }))
+);
+const HomeView = lazy(() =>
+  import('./components/HomeView').then((m) => ({ default: m.HomeView }))
+);
+const ShipmentsView = lazy(() =>
+  import('./components/ShipmentsView').then((m) => ({ default: m.ShipmentsView }))
+);
+const DocumentsView = lazy(() =>
+  import('./components/DocumentsView').then((m) => ({ default: m.DocumentsView }))
+);
+const MoneyView = lazy(() =>
+  import('./components/MoneyView').then((m) => ({ default: m.MoneyView }))
+);
+const ActionsView = lazy(() =>
+  import('./components/ActionsView').then((m) => ({ default: m.ActionsView }))
+);
+const MeetingsView = lazy(() =>
+  import('./components/MeetingsView').then((m) => ({ default: m.MeetingsView }))
+);
+const PlanTargetsView = lazy(() =>
+  import('./components/PlanTargetsView').then((m) => ({ default: m.PlanTargetsView }))
+);
+const TeamGuideView = lazy(() =>
+  import('./components/TeamGuideView').then((m) => ({ default: m.TeamGuideView }))
+);
 import {
   applyThemeToDocument,
   ColorThemeId,
@@ -198,16 +208,27 @@ function AppShell() {
   const [quickAddTarget, setQuickAddTarget] = useState<QuickAddTarget>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [contractDrawerNo, setContractDrawerNo] = useState<string | null>(null);
   const [themePrefs, setThemePrefs] = useState<ThemePreferences>(() => loadThemePreferences());
   const topbarRef = useRef<HTMLDivElement | null>(null);
+
+  // Preview host check — strictly limited to local dev & AI Studio *.run.app preview
+  const isPreviewHost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1' ||
+      window.location.hostname.endsWith('.run.app'));
 
   // Firebase Auth + Cloud Sync State
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
+  const [previewMode, setPreviewMode] = useState(false);
   const [authError, setAuthError] = useState('');
   const [isCloudMode, setIsCloudMode] = useState(false);
   const [isSupervisor, setIsSupervisor] = useState(false);
   const [cloudBanner, setCloudBanner] = useState('');
+  const [dismissedEscalationKey, setDismissedEscalationKey] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
   const [invites, setInvites] = useState<WorkspaceInvite[]>([]);
@@ -252,6 +273,17 @@ function AppShell() {
       }
     };
     const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (!isDirectorLocked) {
+          e.preventDefault();
+          setGlobalSearchOpen((v) => !v);
+          setQuickAddOpen(false);
+          setAlertsOpen(false);
+          setUserMenuOpen(false);
+          setThemeMenuOpen(false);
+        }
+        return;
+      }
       if (e.key === 'Escape') {
         setQuickAddOpen(false);
         setAlertsOpen(false);
@@ -259,6 +291,7 @@ function AppShell() {
         setThemeMenuOpen(false);
         setPickerOpen(false);
         setHelpOpen(false);
+        setGlobalSearchOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -267,15 +300,13 @@ function AppShell() {
       document.removeEventListener('mousedown', onDocClick);
       document.removeEventListener('keydown', onKey);
     };
-  }, []);
+  }, [isDirectorLocked]);
 
-  // Listen to Firebase Auth state
+  // Listen to Firebase Auth state (Firestore is lazy-loaded ONLY after authorized sign-in)
   useEffect(() => {
-    if (isFirebaseConfigured) {
-      void testConnection();
-    }
     let unsubFirestore: (() => void) | null = null;
     let unsubComments: (() => void) | null = null;
+    let activeSession = true;
 
     let unsubAuth: () => void = () => {};
     try {
@@ -318,6 +349,7 @@ function AppShell() {
 
         setAuthError('');
         setAuthUser(user);
+        setPreviewMode(false);
         setAuthChecking(false);
 
         const emailProfile = getAllowedProfileForEmail(emailLower);
@@ -337,11 +369,15 @@ function AppShell() {
         }
 
         const officer = emailOfficer || findOfficer(activeOfficerName) || TEAM_ROSTER[0];
-        const access = await ensureWorkspaceAndMembership(user, {
+        const cloud = await import('./services/workbookService');
+        if (!activeSession) return;
+
+        const access = await cloud.ensureWorkspaceAndMembership(user, {
           name: officer.name,
           roleTitle: officer.roleTitle,
           department: officer.department,
         });
+        if (!activeSession) return;
 
         if (!access.hasAccess) {
           setIsCloudMode(false);
@@ -354,7 +390,7 @@ function AppShell() {
         setIsCloudMode(true);
         setIsSupervisor(access.isSupervisor);
 
-        unsubFirestore = subscribeWorkbook(DEFAULT_WORKSPACE_ID, {
+        unsubFirestore = cloud.subscribeWorkbook(DEFAULT_WORKSPACE_ID, {
           onWorkspace: (ws) => setWorkspace(ws),
           onMonths: (ms) => setMonths(ms),
           onWeeks: (ws) => setWeeks(ws),
@@ -363,7 +399,7 @@ function AppShell() {
           onInvites: (iList) => setInvites(iList),
         });
 
-        unsubComments = subscribeWeekComments(DEFAULT_WORKSPACE_ID, (list) => {
+        unsubComments = cloud.subscribeWeekComments(DEFAULT_WORKSPACE_ID, (list) => {
           setComments(list);
         });
       });
@@ -372,6 +408,7 @@ function AppShell() {
     }
 
     return () => {
+      activeSession = false;
       unsubAuth();
       if (unsubFirestore) unsubFirestore();
       if (unsubComments) unsubComments();
@@ -400,6 +437,62 @@ function AppShell() {
     () => computePortalAlerts(weeks, computed, docMeta),
     [weeks, computed, docMeta]
   );
+
+  const customBanks = useMemo(
+    () => mergeUniqueStrings(workspace.customBanks, loadCustomBanks()),
+    [workspace.customBanks]
+  );
+
+  const customLogisticsStatuses = useMemo(
+    () => mergeUniqueStrings(workspace.customLogisticsStatuses, loadCustomLogisticsStatuses()),
+    [workspace.customLogisticsStatuses]
+  );
+
+  // Automatic Rule of 3 & urgent contract escalation detection across active weeks
+  const activeEscalationStatus = useMemo(() => {
+    const activeWeeks = [...weeks].sort((a, b) => b.order - a.order);
+    const ruleOf3Weeks: Array<{ week: WeeklyEntry; count: number; pending: number }> = [];
+    const urgentContracts: Array<{ weekId: string; weekNo: number; contractNo: string; status: string }> = [];
+    let pendingCount = 0;
+    const seenContracts = new Set<string>();
+
+    for (const w of activeWeeks) {
+      const check = syncEscalationActions(w, activeOfficerName);
+      if (check.ruleOf3Triggered) {
+        ruleOf3Weeks.push({
+          week: w,
+          count: check.ruleOf3Count,
+          pending: check.ruleOf3HasAction ? 0 : 1,
+        });
+      }
+      for (const u of check.urgentAssignments) {
+        const key = u.contractNo.trim().toLowerCase();
+        if (!seenContracts.has(key)) {
+          seenContracts.add(key);
+          urgentContracts.push({
+            weekId: w.id,
+            weekNo: w.weekNo,
+            contractNo: u.contractNo,
+            status: u.status,
+          });
+        }
+      }
+      pendingCount += check.addedLabels.length;
+    }
+
+    const key = [
+      ...ruleOf3Weeks.map((r) => `${r.week.id}:r3:${r.count}`),
+      ...urgentContracts.map((u) => `${u.weekId}:${u.contractNo}:${u.status}`),
+    ].join('|');
+
+    return {
+      hasAny: ruleOf3Weeks.length > 0 || urgentContracts.length > 0,
+      ruleOf3Weeks,
+      urgentContracts,
+      pendingCount,
+      key,
+    };
+  }, [weeks, activeOfficerName]);
 
   const nextMeetingInfo = useMemo(() => {
     const today = todayIso();
@@ -473,8 +566,11 @@ function AppShell() {
   };
 
   const handleSignOut = async () => {
-    await signOut(auth);
+    if (authUser) {
+      await signOut(auth);
+    }
     setAuthUser(null);
+    setPreviewMode(false);
     setIsCloudMode(false);
     setIsSupervisor(false);
     setUserMenuOpen(false);
@@ -487,14 +583,93 @@ function AppShell() {
     setMobileMenuOpen(false);
   };
 
-  const handleSaveWeek = async (updatedWeek: WeeklyEntry) => {
+  const handleSaveWeek = async (updatedWeek: WeeklyEntry, auditSummary?: string) => {
+    // Always enforce automatic escalation to Actions on Rule of 3 or urgent assigned contracts
+    const esc = syncEscalationActions(updatedWeek, activeOfficerName);
+    const escalatedWeek = esc.addedLabels.length > 0 ? esc.nextWeek : updatedWeek;
+
+    const prevWeek = weeks.find((w) => w.id === escalatedWeek.id);
+    const callerUpdatedTrail =
+      (escalatedWeek.auditTrail?.[0]?.at || '') !== (prevWeek?.auditTrail?.[0]?.at || '');
+    const autoNote =
+      esc.addedLabels.length > 0
+        ? ` + auto-added to Actions: ${esc.addedLabels.join(', ')}`
+        : '';
+    const nextTrail = auditSummary
+      ? appendAuditEntry(
+          escalatedWeek.auditTrail ?? prevWeek?.auditTrail,
+          activeOfficerName,
+          auditSummary.includes('escalated') || auditSummary.includes('auto-added')
+            ? auditSummary
+            : `${auditSummary}${autoNote}`
+        )
+      : callerUpdatedTrail
+      ? (escalatedWeek.auditTrail || []).slice(0, 25)
+      : appendAuditEntry(
+          escalatedWeek.auditTrail ?? prevWeek?.auditTrail,
+          activeOfficerName,
+          `Updated Week ${escalatedWeek.weekNo}${autoNote}`
+        );
+
     const withAuthor: WeeklyEntry = {
-      ...updatedWeek,
+      ...escalatedWeek,
+      auditTrail: nextTrail,
       updatedBy: authUser?.uid || activeOfficerName,
     };
     setWeeks((prev) => prev.map((w) => (w.id === withAuthor.id ? withAuthor : w)));
+    if (esc.addedLabels.length > 0) {
+      logActivity(`auto-escalated to Actions: ${esc.addedLabels.join(', ')}`);
+    }
     if (isCloudMode && authUser) {
+      const { saveWeeklyEntryCloud } = await import('./services/workbookService');
       await saveWeeklyEntryCloud(DEFAULT_WORKSPACE_ID, withAuthor, authUser.uid);
+    }
+  };
+
+  const handleAutoSyncAllEscalations = async () => {
+    for (const w of weeks) {
+      const check = syncEscalationActions(w, activeOfficerName);
+      if (check.addedLabels.length > 0) {
+        await handleSaveWeek(
+          check.nextWeek,
+          `Auto-escalated to Actions: ${check.addedLabels.join(', ')}`
+        );
+      }
+    }
+  };
+
+  const handleAddCustomBank = async (name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    const localUpdated = saveCustomBank(clean);
+    const nextBanks = mergeUniqueStrings(workspace.customBanks, localUpdated, [clean]).slice(0, 50);
+    const nextStatuses = mergeUniqueStrings(
+      workspace.customLogisticsStatuses,
+      loadCustomLogisticsStatuses()
+    ).slice(0, 50);
+    setWorkspace((prev) => ({ ...prev, customBanks: nextBanks }));
+    logActivity(`added custom bank "${clean}"`);
+    if (isCloudMode) {
+      const { saveCustomListsCloud } = await import('./services/workbookService');
+      await saveCustomListsCloud(DEFAULT_WORKSPACE_ID, nextBanks, nextStatuses);
+    }
+  };
+
+  const handleAddCustomLogisticsStatus = async (status: string) => {
+    const clean = status.trim();
+    if (!clean) return;
+    const localUpdated = saveCustomLogisticsStatus(clean);
+    const nextStatuses = mergeUniqueStrings(
+      workspace.customLogisticsStatuses,
+      localUpdated,
+      [clean]
+    ).slice(0, 50);
+    const nextBanks = mergeUniqueStrings(workspace.customBanks, loadCustomBanks()).slice(0, 50);
+    setWorkspace((prev) => ({ ...prev, customLogisticsStatuses: nextStatuses }));
+    logActivity(`added custom logistics status "${clean}"`);
+    if (isCloudMode) {
+      const { saveCustomListsCloud } = await import('./services/workbookService');
+      await saveCustomListsCloud(DEFAULT_WORKSPACE_ID, nextBanks, nextStatuses);
     }
   };
 
@@ -508,6 +683,7 @@ function AppShell() {
     );
     logActivity(`updated ${updatedMonth.label} targets`);
     if (isCloudMode && authUser) {
+      const { saveMonthlyPlanCloud } = await import('./services/workbookService');
       await saveMonthlyPlanCloud(DEFAULT_WORKSPACE_ID, withAuthor, authUser.uid);
     }
   };
@@ -522,6 +698,7 @@ function AppShell() {
     );
     logActivity(`saved ${updatedReview.label} review`);
     if (isCloudMode && authUser) {
+      const { savePeriodReviewCloud } = await import('./services/workbookService');
       await savePeriodReviewCloud(DEFAULT_WORKSPACE_ID, withAuthor, authUser.uid);
     }
   };
@@ -534,6 +711,7 @@ function AppShell() {
     }));
     logActivity(`updated health thresholds (${onTrack}% / ${atRisk}%)`);
     if (isCloudMode) {
+      const { saveThresholdsCloud } = await import('./services/workbookService');
       await saveThresholdsCloud(DEFAULT_WORKSPACE_ID, onTrack, atRisk);
     }
   };
@@ -543,6 +721,7 @@ function AppShell() {
     setPickerOpen(false);
     setUserMenuOpen(false);
     if (isCloudMode && authUser) {
+      const { updateMyMemberProfileCloud } = await import('./services/workbookService');
       await updateMyMemberProfileCloud(
         DEFAULT_WORKSPACE_ID,
         authUser.uid,
@@ -590,6 +769,7 @@ function AppShell() {
 
   const handlePushLocalToCloud = async () => {
     if (!isCloudMode || !authUser) return;
+    const { importWorkbookSnapshotToCloud } = await import('./services/workbookService');
     await importWorkbookSnapshotToCloud(
       DEFAULT_WORKSPACE_ID,
       {
@@ -612,11 +792,13 @@ function AppShell() {
     exportStandaloneHtmlReport(workspace, computed, reviews);
   };
 
-  const handleExportPdfReport = (mode: 'director' | 'manager') => {
+  const handleExportPdfReport = async (mode: 'director' | 'manager') => {
+    const { exportDashboardPdf } = await import('./utils/pdfExport');
     exportDashboardPdf({ mode, workspace, computed, reviews });
   };
 
-  const handleExportReviewsPdf = (focusReviewKey?: PeriodReview['reviewKey']) => {
+  const handleExportReviewsPdf = async (focusReviewKey?: PeriodReview['reviewKey']) => {
+    const { exportExecutiveReviewsPdf } = await import('./utils/pdfExport');
     exportExecutiveReviewsPdf({ workspace, computed, reviews, focusReviewKey });
   };
 
@@ -630,6 +812,7 @@ function AppShell() {
     const commentId = `c-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     logActivity(`posted a note in Wk ${input.weekId.replace('wk-', '')} chat`);
     if (isCloudMode && authUser) {
+      const { addWeekCommentCloud } = await import('./services/workbookService');
       await addWeekCommentCloud(DEFAULT_WORKSPACE_ID, commentId, {
         ...input,
         authorUid: authUser.uid,
@@ -653,6 +836,7 @@ function AppShell() {
   const handleToggleCommentResolved = async (comment: WeekComment) => {
     const nextResolved = !comment.resolved;
     if (isCloudMode && authUser) {
+      const { toggleCommentResolvedCloud } = await import('./services/workbookService');
       await toggleCommentResolvedCloud(DEFAULT_WORKSPACE_ID, comment.id, nextResolved);
       return;
     }
@@ -663,6 +847,7 @@ function AppShell() {
 
   const handleDeleteComment = async (commentId: string) => {
     if (isCloudMode && authUser) {
+      const { deleteWeekCommentCloud } = await import('./services/workbookService');
       await deleteWeekCommentCloud(DEFAULT_WORKSPACE_ID, commentId);
       return;
     }
@@ -839,7 +1024,7 @@ function AppShell() {
     );
   }
 
-  if (!authUser || !isAllowedEmail(authUser.email)) {
+  if ((!authUser || !isAllowedEmail(authUser.email)) && !(isPreviewHost && previewMode)) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--bg)] text-[var(--fg)] p-5">
         <div className="w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-6 sm:p-8 dbc-shadow space-y-6">
@@ -888,15 +1073,36 @@ function AppShell() {
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={handleGoogleSignIn}
-            disabled={authBusy}
-            className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-3 rounded-xl bg-[var(--brand)] text-white text-sm font-bold hover:bg-[var(--brand-d)] transition-colors disabled:opacity-60 cursor-pointer"
-          >
-            <LogIn className="w-4 h-4" />
-            <span>{authBusy ? 'Signing in...' : 'Sign in with Google'}</span>
-          </button>
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={authBusy}
+              className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-3 rounded-xl bg-[var(--brand)] text-white text-sm font-bold hover:bg-[var(--brand-d)] transition-colors disabled:opacity-60 cursor-pointer"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>{authBusy ? 'Signing in...' : 'Sign in with Google'}</span>
+            </button>
+
+            {isPreviewHost && (
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthError('');
+                    setPreviewMode(true);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[var(--line2)] bg-[var(--bg)] text-xs font-bold text-[var(--fg)] hover:bg-[var(--soft)] hover:border-[var(--brand)] transition-colors cursor-pointer"
+                >
+                  <span>Open Local Preview (AI Studio)</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-[var(--brand-fg)]" />
+                </button>
+                <p className="text-[11px] text-[var(--muted)] text-center leading-snug">
+                  Preview-only local mode for inspecting all screens without Google popup login. Production still requires an authorized Google account.
+                </p>
+              </div>
+            )}
+          </div>
 
           <div className="pt-4 border-t border-[var(--line)] space-y-2">
             <div className="text-[10.5px] font-bold uppercase tracking-[0.12em] text-[var(--faint)]">
@@ -977,6 +1183,29 @@ function AppShell() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0 relative">
+            {/* Global Contract Search (Ctrl/Cmd+K) */}
+            {!isDirectorLocked && (
+              <button
+                type="button"
+                onClick={() => {
+                  setGlobalSearchOpen(true);
+                  setQuickAddOpen(false);
+                  setAlertsOpen(false);
+                  setUserMenuOpen(false);
+                  setThemeMenuOpen(false);
+                }}
+                aria-label="Search contracts across all weeks"
+                title="Search contracts across all weeks (Ctrl+K)"
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-[var(--line2)] bg-[var(--bg)] hover:bg-[var(--soft)] hover:border-[var(--brand)] text-xs font-semibold text-[var(--muted)] hover:text-[var(--fg)] transition-colors whitespace-nowrap"
+              >
+                <Search className="w-3.5 h-3.5 text-[var(--brand-fg)]" />
+                <span className="hidden md:inline">Search contracts...</span>
+                <kbd className="hidden lg:inline px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--line)] text-[10px] font-mono text-[var(--faint)]">
+                  ⌘K
+                </kbd>
+              </button>
+            )}
+
             {/* + Quick add (hidden for executive-only view) */}
             {!isDirectorLocked && (
               <div className="relative">
@@ -1224,15 +1453,27 @@ function AppShell() {
                       Sign out of cloud
                     </button>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={handleGoogleSignIn}
-                      disabled={authBusy}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[9px] text-[13px] font-semibold text-[var(--brand-fg)] hover:bg-[var(--brand-t)] text-left"
-                    >
-                      <LogIn className="w-4 h-4" />
-                      {authBusy ? 'Signing in...' : 'Google Sign-In Sync'}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleGoogleSignIn}
+                        disabled={authBusy}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[9px] text-[13px] font-semibold text-[var(--brand-fg)] hover:bg-[var(--brand-t)] text-left"
+                      >
+                        <LogIn className="w-4 h-4" />
+                        {authBusy ? 'Signing in...' : 'Google Sign-In Sync'}
+                      </button>
+                      {previewMode && (
+                        <button
+                          type="button"
+                          onClick={handleSignOut}
+                          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[9px] text-[13px] font-semibold text-[var(--fg)] hover:bg-[var(--soft)] text-left"
+                        >
+                          <LogOut className="w-4 h-4 text-[var(--muted)]" />
+                          Exit local preview
+                        </button>
+                      )}
+                    </>
                   )}
                   {!isDirectorLocked && (
                     <>
@@ -1266,6 +1507,22 @@ function AppShell() {
           </div>
         </header>
 
+        {/* Optional Local Preview Banner */}
+        {previewMode && !authUser && (
+          <div className="mx-4 lg:mx-7 mt-4 px-4 py-2 rounded-xl bg-[var(--brand-t)] border border-[var(--brand)]/25 text-xs font-semibold text-[var(--brand-fg)] flex items-center justify-between gap-3">
+            <span>
+              Local Preview Mode (AI Studio only) — changes save in this browser only. Production requires authorized Google Sign-In.
+            </span>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="font-bold hover:underline whitespace-nowrap shrink-0"
+            >
+              Sign-in screen
+            </button>
+          </div>
+        )}
+
         {/* Optional Cloud Info Banner */}
         {cloudBanner && (
           <div className="mx-4 lg:mx-7 mt-4 px-4 py-2.5 rounded-xl bg-[var(--warn-bg)] border border-[var(--line2)] text-xs font-semibold text-[var(--warn)] flex items-center justify-between gap-3">
@@ -1280,165 +1537,256 @@ function AppShell() {
           </div>
         )}
 
+        {/* Global Automatic Escalation Alert Banner */}
+        {!isDirectorLocked &&
+          activeEscalationStatus.hasAny &&
+          effectiveTab !== 'actions' &&
+          dismissedEscalationKey !== activeEscalationStatus.key && (
+            <div className="mx-4 lg:mx-7 mt-4 px-4 py-2.5 rounded-xl bg-[var(--bad-bg)] border border-[var(--bad)]/30 text-xs flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-[var(--bad)] shrink-0 mt-0.5" />
+                <div className="text-[var(--fg)] leading-snug">
+                  <strong className="text-[var(--bad)] font-bold">
+                    {activeEscalationStatus.ruleOf3Weeks.length > 0 &&
+                      `Rule of 3 Alert (Wk ${activeEscalationStatus.ruleOf3Weeks[0].week.weekNo}: ${activeEscalationStatus.ruleOf3Weeks[0].count} B/L corrections)`}
+                    {activeEscalationStatus.ruleOf3Weeks.length > 0 &&
+                      activeEscalationStatus.urgentContracts.length > 0 &&
+                      ' · '}
+                    {activeEscalationStatus.urgentContracts.length > 0 &&
+                      `${activeEscalationStatus.urgentContracts.length} Urgent Assigned Contract${
+                        activeEscalationStatus.urgentContracts.length === 1 ? '' : 's'
+                      }`}
+                  </strong>
+                  <span className="ml-1.5 text-[var(--muted)]">
+                    {activeEscalationStatus.pendingCount > 0
+                      ? `${activeEscalationStatus.pendingCount} pending auto-add to Actions.`
+                      : 'Tracked automatically in the Actions tab.'}
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {activeEscalationStatus.pendingCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleAutoSyncAllEscalations}
+                    className="px-2.5 py-1 rounded-lg bg-[var(--bad)] text-white font-bold hover:opacity-90 whitespace-nowrap"
+                  >
+                    Add to Actions ({activeEscalationStatus.pendingCount})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => navigate('actions')}
+                  className="px-2.5 py-1 rounded-lg border border-[var(--bad)]/40 bg-[var(--surface)] font-bold text-[var(--fg)] hover:bg-[var(--soft)] whitespace-nowrap"
+                >
+                  View Actions
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissedEscalationKey(activeEscalationStatus.key)}
+                  className="text-[var(--muted)] hover:text-[var(--fg)] font-bold px-1"
+                  aria-label="Dismiss escalation alert"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
         {/* Active Page Content */}
         <main className="flex-1 p-4 lg:p-7 max-w-[1280px] w-full mx-auto pb-20">
-          {effectiveTab === 'director' && (
-            <DirectorSummaryView
-              workspace={workspace}
-              computed={computed}
-              reviews={reviews}
-              isLockedExecutive={isDirectorLocked}
-              comments={comments}
-              activeOfficerName={activeOfficerName}
-              isCloudMode={isCloudMode}
-              isSupervisor={isSupervisor}
-              currentUserUid={authUser?.uid || null}
-              onAddComment={handleAddComment}
-              onToggleCommentResolved={handleToggleCommentResolved}
-              onDeleteComment={handleDeleteComment}
-              onExportPdf={() => handleExportPdfReport('director')}
-              onExportHtml={handleExportHtmlReport}
-              onOpenWeekChat={isDirectorLocked ? undefined : handleOpenWeek}
-              onSwitchToTeamView={isDirectorLocked ? undefined : () => navigate('home')}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-8 text-center text-xs font-semibold text-[var(--muted)] dbc-shadow">
+                Loading {NAV_LABELS[effectiveTab]}...
+              </div>
+            }
+          >
+            <div key={effectiveTab} className="dbc-tab-enter">
+            {effectiveTab === 'director' && (
+              <DirectorSummaryView
+                workspace={workspace}
+                computed={computed}
+                reviews={reviews}
+                isLockedExecutive={isDirectorLocked}
+                comments={comments}
+                activeOfficerName={activeOfficerName}
+                isCloudMode={isCloudMode}
+                isSupervisor={isSupervisor}
+                currentUserUid={authUser?.uid || null}
+                onAddComment={handleAddComment}
+                onToggleCommentResolved={handleToggleCommentResolved}
+                onDeleteComment={handleDeleteComment}
+                onExportPdf={() => handleExportPdfReport('director')}
+                onExportHtml={handleExportHtmlReport}
+                onOpenWeekChat={isDirectorLocked ? undefined : handleOpenWeek}
+                onSwitchToTeamView={isDirectorLocked ? undefined : () => navigate('home')}
+              />
+            )}
 
-          {!isDirectorLocked && effectiveTab === 'home' && (
-            <HomeView
-              activeOfficerName={activeOfficerName}
-              computed={computed}
-              weeks={weeks}
-              docMeta={docMeta}
-              activity={activity}
-              onNavigate={navigate}
-              onOpenThisWeeksMeeting={() =>
-                handleOpenWeek(
+            {!isDirectorLocked && effectiveTab === 'home' && (
+              <HomeView
+                activeOfficerName={activeOfficerName}
+                computed={computed}
+                workspaceName={workspace.name}
+                fiscalYear={workspace.fiscalYear}
+                weeks={weeks}
+                docMeta={docMeta}
+                activity={activity}
+                comments={comments}
+                activeNoteWeekId={
                   nextMeetingInfo?.week.id || computed.latestActiveWeek?.week.id || 'wk-50'
-                )
-              }
-              onExportPdf={() => handleExportPdfReport('manager')}
-            />
-          )}
+                }
+                isCloudMode={isCloudMode}
+                isSupervisor={isSupervisor}
+                currentUserUid={authUser?.uid || null}
+                onAddComment={handleAddComment}
+                onToggleCommentResolved={handleToggleCommentResolved}
+                onDeleteComment={handleDeleteComment}
+                onNavigate={navigate}
+                onOpenThisWeeksMeeting={() =>
+                  handleOpenWeek(
+                    nextMeetingInfo?.week.id || computed.latestActiveWeek?.week.id || 'wk-50'
+                  )
+                }
+                onExportPdf={() => handleExportPdfReport('manager')}
+                onInspectContract={(no) => setContractDrawerNo(no)}
+              />
+            )}
 
-          {!isDirectorLocked && effectiveTab === 'shipments' && (
-            <ShipmentsView
-              weeks={weeks}
-              activity={activity}
-              activeOfficerName={activeOfficerName}
-              onSaveWeek={handleSaveWeek}
-              onLogActivity={logActivity}
-              externalModalOpen={quickAddTarget === 'ship'}
-              onCloseExternalModal={() => setQuickAddTarget(null)}
-            />
-          )}
+            {!isDirectorLocked && effectiveTab === 'shipments' && (
+              <ShipmentsView
+                weeks={weeks}
+                activity={activity}
+                activeOfficerName={activeOfficerName}
+                onSaveWeek={handleSaveWeek}
+                onLogActivity={logActivity}
+                externalModalOpen={quickAddTarget === 'ship'}
+                onCloseExternalModal={() => setQuickAddTarget(null)}
+                onInspectContract={(no) => setContractDrawerNo(no)}
+              />
+            )}
 
-          {!isDirectorLocked && effectiveTab === 'documents' && (
-            <DocumentsView
-              weeks={weeks}
-              docMeta={docMeta}
-              activeOfficerName={activeOfficerName}
-              onSaveWeek={handleSaveWeek}
-              onSaveDocMeta={handleSaveDocMeta}
-              onLogActivity={logActivity}
-              externalModalOpen={quickAddTarget === 'doc'}
-              onCloseExternalModal={() => setQuickAddTarget(null)}
-            />
-          )}
+            {!isDirectorLocked && effectiveTab === 'documents' && (
+              <DocumentsView
+                weeks={weeks}
+                docMeta={docMeta}
+                activeOfficerName={activeOfficerName}
+                onSaveWeek={handleSaveWeek}
+                onSaveDocMeta={handleSaveDocMeta}
+                onLogActivity={logActivity}
+                externalModalOpen={quickAddTarget === 'doc'}
+                onCloseExternalModal={() => setQuickAddTarget(null)}
+                onOpenActions={() => navigate('actions')}
+                onInspectContract={(no) => setContractDrawerNo(no)}
+              />
+            )}
 
-          {!isDirectorLocked && effectiveTab === 'money' && (
-            <MoneyView
-              weeks={weeks}
-              computed={computed}
-              activeOfficerName={activeOfficerName}
-              onSaveWeek={handleSaveWeek}
-              onLogActivity={logActivity}
-              externalPayOpen={quickAddTarget === 'pay'}
-              externalCostOpen={quickAddTarget === 'cost'}
-              onCloseExternalModal={() => setQuickAddTarget(null)}
-            />
-          )}
+            {!isDirectorLocked && effectiveTab === 'money' && (
+              <MoneyView
+                weeks={weeks}
+                computed={computed}
+                activeOfficerName={activeOfficerName}
+                onSaveWeek={handleSaveWeek}
+                onLogActivity={logActivity}
+                externalPayOpen={quickAddTarget === 'pay'}
+                externalCostOpen={quickAddTarget === 'cost'}
+                onCloseExternalModal={() => setQuickAddTarget(null)}
+                customBanks={customBanks}
+                onAddCustomBank={handleAddCustomBank}
+              />
+            )}
 
-          {!isDirectorLocked && effectiveTab === 'actions' && (
-            <ActionsView
-              weeks={weeks}
-              activeOfficerName={activeOfficerName}
-              onSaveWeek={handleSaveWeek}
-              onLogActivity={logActivity}
-              externalModalOpen={quickAddTarget === 'act'}
-              onCloseExternalModal={() => setQuickAddTarget(null)}
-            />
-          )}
+            {!isDirectorLocked && effectiveTab === 'actions' && (
+              <ActionsView
+                weeks={weeks}
+                activeOfficerName={activeOfficerName}
+                onSaveWeek={handleSaveWeek}
+                onLogActivity={logActivity}
+                externalModalOpen={quickAddTarget === 'act'}
+                onCloseExternalModal={() => setQuickAddTarget(null)}
+              />
+            )}
 
-          {!isDirectorLocked && effectiveTab === 'meetings' && (
-            <MeetingsView
-              computed={computed}
-              months={months}
-              weeks={weeks}
-              selectedWeekId={selectedWeekId}
-              editorOpen={meetingEditorOpen}
-              onSelectWeek={setSelectedWeekId}
-              onSetEditorOpen={setMeetingEditorOpen}
-              activeOfficerName={activeOfficerName}
-              onSaveWeek={handleSaveWeek}
-              onSaveMonth={handleSaveMonth}
-              onTrackThreshold={workspace.onTrackThreshold}
-              atRiskThreshold={workspace.atRiskThreshold}
-              comments={comments}
-              isCloudMode={isCloudMode}
-              isSupervisor={isSupervisor}
-              currentUserUid={authUser?.uid || null}
-              onAddComment={handleAddComment}
-              onToggleCommentResolved={handleToggleCommentResolved}
-              onDeleteComment={handleDeleteComment}
-            />
-          )}
+            {!isDirectorLocked && effectiveTab === 'meetings' && (
+              <MeetingsView
+                computed={computed}
+                months={months}
+                weeks={weeks}
+                selectedWeekId={selectedWeekId}
+                editorOpen={meetingEditorOpen}
+                onSelectWeek={setSelectedWeekId}
+                onSetEditorOpen={setMeetingEditorOpen}
+                activeOfficerName={activeOfficerName}
+                onSaveWeek={handleSaveWeek}
+                onSaveMonth={handleSaveMonth}
+                onTrackThreshold={workspace.onTrackThreshold}
+                atRiskThreshold={workspace.atRiskThreshold}
+                comments={comments}
+                isCloudMode={isCloudMode}
+                isSupervisor={isSupervisor}
+                currentUserUid={authUser?.uid || null}
+                onAddComment={handleAddComment}
+                onToggleCommentResolved={handleToggleCommentResolved}
+                onDeleteComment={handleDeleteComment}
+                customBanks={customBanks}
+                customLogisticsStatuses={customLogisticsStatuses}
+                onAddCustomBank={handleAddCustomBank}
+                onAddCustomLogisticsStatus={handleAddCustomLogisticsStatus}
+                onOpenActions={() => navigate('actions')}
+              />
+            )}
 
-          {!isDirectorLocked && effectiveTab === 'plan' && (
-            <PlanTargetsView
-              computed={computed}
-              months={months}
-              weeks={weeks}
-              reviews={reviews}
-              onSaveMonth={handleSaveMonth}
-              onSaveReview={handleSaveReview}
-              onExportReviewsPdf={handleExportReviewsPdf}
-              onOpenWeek={handleOpenWeek}
-            />
-          )}
+            {!isDirectorLocked && effectiveTab === 'plan' && (
+              <PlanTargetsView
+                computed={computed}
+                months={months}
+                weeks={weeks}
+                reviews={reviews}
+                onSaveMonth={handleSaveMonth}
+                onSaveReview={handleSaveReview}
+                onExportReviewsPdf={handleExportReviewsPdf}
+                onOpenWeek={handleOpenWeek}
+              />
+            )}
 
-          {!isDirectorLocked && effectiveTab === 'team' && (
-            <TeamGuideView
-              workspace={workspace}
-              weeks={weeks}
-              docMeta={docMeta}
-              activeOfficerName={activeOfficerName}
-              onSelectOfficer={handleSelectOfficer}
-              isCloudMode={isCloudMode}
-              isSupervisor={isSupervisor}
-              userEmail={authUser?.email || null}
-              members={members}
-              invites={invites}
-              onCreateInvite={async (email, name, roleTitle) => {
-                if (!authUser) return;
-                await createInviteCloud(
-                  DEFAULT_WORKSPACE_ID,
-                  email,
-                  name,
-                  roleTitle,
-                  authUser.uid
-                );
-              }}
-              onDeleteInvite={async (emailLower) => {
-                await deleteInviteCloud(DEFAULT_WORKSPACE_ID, emailLower);
-              }}
-              onSaveThresholds={handleSaveThresholds}
-              onDownloadJsonBackup={handleDownloadJsonBackup}
-              onRestoreJsonBackup={handleRestoreJsonBackup}
-              onExportPdfReport={() => handleExportPdfReport('director')}
-              onExportHtmlReport={handleExportHtmlReport}
-              onPushLocalToCloud={handlePushLocalToCloud}
-            />
-          )}
+            {!isDirectorLocked && effectiveTab === 'team' && (
+              <TeamGuideView
+                workspace={workspace}
+                weeks={weeks}
+                docMeta={docMeta}
+                activeOfficerName={activeOfficerName}
+                onSelectOfficer={handleSelectOfficer}
+                isCloudMode={isCloudMode}
+                isSupervisor={isSupervisor}
+                userEmail={authUser?.email || null}
+                members={members}
+                invites={invites}
+                onCreateInvite={async (email, name, roleTitle) => {
+                  if (!authUser) return;
+                  const { createInviteCloud } = await import('./services/workbookService');
+                  await createInviteCloud(
+                    DEFAULT_WORKSPACE_ID,
+                    email,
+                    name,
+                    roleTitle,
+                    authUser.uid
+                  );
+                }}
+                onDeleteInvite={async (emailLower) => {
+                  const { deleteInviteCloud } = await import('./services/workbookService');
+                  await deleteInviteCloud(DEFAULT_WORKSPACE_ID, emailLower);
+                }}
+                onSaveThresholds={handleSaveThresholds}
+                onDownloadJsonBackup={handleDownloadJsonBackup}
+                onRestoreJsonBackup={handleRestoreJsonBackup}
+                onExportPdfReport={() => handleExportPdfReport('director')}
+                onExportHtmlReport={handleExportHtmlReport}
+                onPushLocalToCloud={handlePushLocalToCloud}
+              />
+            )}
+            </div>
+          </Suspense>
         </main>
       </div>
 
@@ -1516,7 +1864,7 @@ function AppShell() {
               <div className="p-3 rounded-xl bg-[var(--bg)] border border-[var(--line)]">
                 <b className="text-[var(--brand-fg)]">3. Monday meetings &amp; team chat</b>
                 <p className="text-xs text-[var(--muted)] mt-0.5">
-                  Open <b>Meetings</b> to fill in the weekly minute, check A–H logistics &amp; documentation sections, and discuss bottlenecks with Kirubel in the team chat sidebar.
+                  Open <b>Meetings</b> to fill in the weekly minute, check A–I logistics &amp; documentation sections, and discuss bottlenecks with Kirubel in the team chat sidebar.
                 </p>
               </div>
               <div className="p-3 rounded-xl bg-[var(--bg)] border border-[var(--line)]">
@@ -1566,6 +1914,31 @@ function AppShell() {
             </div>
           </div>
         </ModalDialog>
+      )}
+
+      {/* Global Contract Search Modal (Ctrl/Cmd+K) */}
+      {!isDirectorLocked && (
+        <GlobalContractSearch
+          open={globalSearchOpen}
+          weeks={weeks}
+          computed={computed}
+          docMeta={docMeta}
+          onClose={() => setGlobalSearchOpen(false)}
+          onSelectContract={(no) => setContractDrawerNo(no)}
+        />
+      )}
+
+      {/* Unified Contract Timeline Side Drawer */}
+      {!isDirectorLocked && (
+        <ContractDetailDrawer
+          contractNo={contractDrawerNo}
+          weeks={weeks}
+          computed={computed}
+          docMeta={docMeta}
+          onClose={() => setContractDrawerNo(null)}
+          onNavigate={navigate}
+          onOpenWeek={handleOpenWeek}
+        />
       )}
     </div>
   );

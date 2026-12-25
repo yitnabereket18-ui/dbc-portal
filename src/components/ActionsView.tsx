@@ -20,6 +20,7 @@ import {
   UnifiedActionItem,
 } from '../utils/portalHelpers';
 import { ModalDialog, OfficerAvatar, PageHeader, StatTile } from './PortalPrimitives';
+import { DatePickerCell } from './DatePickerCell';
 import { StatusLabel } from './StatusText';
 
 interface ActionsViewProps {
@@ -459,15 +460,17 @@ export const ActionsView: React.FC<ActionsViewProps> = ({
                 ))}
               </select>
             </label>
-            <label className="block">
+            <div className="block">
               <span className="block text-xs font-bold text-[var(--muted)] mb-1">Due date</span>
-              <input
-                type="date"
+              <DatePickerCell
+                fullYear
                 value={form.due}
-                onChange={(e) => setForm((f) => ({ ...f, due: e.target.value }))}
-                className="w-full px-3 py-2 text-xs border border-[var(--line2)] rounded-[10px]"
+                onChange={(nextIso) => setForm((f) => ({ ...f, due: nextIso }))}
+                placeholder="Pick due date"
+                ariaLabel="Action due date"
+                className="px-3 py-2 border-[var(--line2)] rounded-[10px] bg-[var(--surface)]"
               />
-            </label>
+            </div>
             <label className="block">
               <span className="block text-xs font-bold text-[var(--muted)] mb-1">Type</span>
               <select

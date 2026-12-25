@@ -81,13 +81,15 @@ service cloud.firestore {
 
     function isValidWorkspace(data) {
       return data.keys().hasAll(['name', 'fiscalYear', 'onTrackThreshold', 'atRiskThreshold', 'ownerId', 'seeded', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['name', 'fiscalYear', 'onTrackThreshold', 'atRiskThreshold', 'ownerId', 'seeded', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'fiscalYear', 'onTrackThreshold', 'atRiskThreshold', 'ownerId', 'seeded', 'customBanks', 'customLogisticsStatuses', 'createdAt', 'updatedAt']) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.fiscalYear is string && data.fiscalYear.size() >= 1 && data.fiscalYear.size() <= 64 &&
         data.onTrackThreshold is number && data.onTrackThreshold >= 50 && data.onTrackThreshold <= 100 &&
         data.atRiskThreshold is number && data.atRiskThreshold >= 10 && data.atRiskThreshold <= data.onTrackThreshold &&
         isValidId(data.ownerId) &&
         data.seeded is bool &&
+        (!('customBanks' in data) || (data.customBanks is list && data.customBanks.size() <= 50)) &&
+        (!('customLogisticsStatuses' in data) || (data.customLogisticsStatuses is list && data.customLogisticsStatuses.size() <= 50)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -174,7 +176,7 @@ service cloud.firestore {
           'shipments', 'loadTrain', 'lastWeekClue', 'vesselsLoaded', 'vesselsPlanned',
           'docsWaiting', 'blCorrectionsRaised', 'docsToSend',
           'paymentsPaid', 'paymentsWaiting', 'paymentsOverdue', 'costs',
-          'staggerWeeklyContainers', 'staggerWeeklyDocs',
+          'staggerWeeklyContainers', 'staggerWeeklyDocs', 'auditTrail',
           'updatedBy', 'updatedAt'
         ]) &&
         data.weekNo is number && data.weekNo >= 1 && data.weekNo <= 53 &&
@@ -208,6 +210,7 @@ service cloud.firestore {
         data.costs is list && data.costs.size() <= 25 && (data.costs.size() == 0 || data.costs[0] is map) &&
         (!('staggerWeeklyContainers' in data) || (data.staggerWeeklyContainers is map && data.staggerWeeklyContainers.size() <= 16)) &&
         (!('staggerWeeklyDocs' in data) || (data.staggerWeeklyDocs is map && data.staggerWeeklyDocs.size() <= 16)) &&
+        (!('auditTrail' in data) || (data.auditTrail is list && data.auditTrail.size() <= 25 && (data.auditTrail.size() == 0 || data.auditTrail[0] is map))) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
         data.updatedAt is timestamp;
     }
@@ -276,7 +279,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
-          (isWorkspaceMember(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['onTrackThreshold', 'atRiskThreshold', 'updatedAt']))
+          (isWorkspaceMember(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['onTrackThreshold', 'atRiskThreshold', 'customBanks', 'customLogisticsStatuses', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(workspaceId);
 
@@ -382,7 +385,7 @@ service cloud.firestore {
               'horizonNotes', 'signOff', 'shipments', 'loadTrain', 'lastWeekClue',
               'vesselsLoaded', 'vesselsPlanned', 'docsWaiting', 'blCorrectionsRaised', 'docsToSend',
               'paymentsPaid', 'paymentsWaiting', 'paymentsOverdue', 'costs',
-              'staggerWeeklyContainers', 'staggerWeeklyDocs', 'updatedBy', 'updatedAt'
+              'staggerWeeklyContainers', 'staggerWeeklyDocs', 'auditTrail', 'updatedBy', 'updatedAt'
             ])
           );
         allow delete: if isAdmin() && isValidId(workspaceId) && isValidId(weekId);

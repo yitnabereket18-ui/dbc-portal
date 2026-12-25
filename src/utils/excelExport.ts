@@ -926,3 +926,432 @@ export async function parseMonthlyActualsFromExcelFile(
 
   return { matched, unmatched };
 }
+
+export async function exportWeeklyShipmentAndDocsExcel(params: {
+  week: WeeklyEntry;
+  monthLabel: string;
+  preparedBy?: string;
+  planPace?: number;
+}): Promise<void> {
+  const { week, monthLabel, preparedBy, planPace } = params;
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = preparedBy || 'Daye Bensa Business PLC';
+  workbook.created = new Date();
+
+  const today = todayIso();
+  const wkTag = `W${String(week.weekNo).padStart(2, '0')}`;
+  const docCode = `DBC/LOG/MM/WR-${wkTag}`;
+  const generatedLabel = new Date().toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  const totalContainers = week.shipments.reduce((acc, s) => acc + (s.containers || 0), 0);
+  const trainContainers = week.loadTrain.reduce((acc, s) => acc + (s.containers || 0), 0);
+  const clueRows = week.lastWeekClue.filter((c) => c.entryKind !== 'assignment');
+  const assignedRows = week.lastWeekClue.filter((c) => c.entryKind === 'assignment');
+  const docsWaitingTotal =
+    week.docsWaiting.icoAnnexQuality.length +
+    week.docsWaiting.originalBl.length +
+    week.docsWaiting.blCorrection.length +
+    week.docsWaiting.draftBl.length;
+  const docsSentDoneCount = week.docsToSend.filter((d) => Boolean(d.sentDate?.trim())).length;
+  const paidTotal = week.paymentsPaid.reduce((acc, p) => acc + (p.amount || 0), 0);
+  const waitingTotal = week.paymentsWaiting.reduce((acc, p) => acc + (p.amount || 0), 0);
+  const overdueTotal = week.paymentsOverdue.reduce((acc, p) => acc + (p.amount || 0), 0);
+  const costsTotal = week.costs.reduce((acc, c) => acc + (c.amount || 0), 0);
+
+  const brandFill = { type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb: 'FF0E6B45' } };
+  const darkBrandFill = { type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb: 'FF0A5236' } };
+  const softGreenFill = { type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb: 'FFE8F3EE' } };
+  const zebraFill = { type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb: 'FFF8FAF9' } };
+  const sectionFill = { type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb: 'FFEFF4F1' } };
+  const thinBorder = {
+    top: { style: 'thin' as const, color: { argb: 'FFE4EAE6' } },
+    bottom: { style: 'thin' as const, color: { argb: 'FFE4EAE6' } },
+    left: { style: 'thin' as const, color: { argb: 'FFE4EAE6' } },
+    right: { style: 'thin' as const, color: { argb: 'FFE4EAE6' } },
+  };
+
+  // ── Sheet 1: Weekly Overview ────────────────────────────────────────
+  const ov = workbook.addWorksheet('Weekly Overview', {
+    pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 1 },
+  });
+
+  ov.mergeCells('A1:F1');
+  const ovTitle = ov.getCell('A1');
+  ovTitle.value = `DAYE BENSA BUSINESS PLC — WEEK ${week.weekNo} SHIPMENT & DOCUMENTATION LOG`;
+  ovTitle.font = { name: 'Calibri', size: 15, bold: true, color: { argb: 'FFFFFFFF' } };
+  ovTitle.fill = brandFill;
+  ovTitle.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  ov.getRow(1).height = 32;
+
+  ov.mergeCells('A2:F2');
+  const ovMeta = ov.getCell('A2');
+  ovMeta.value = `Doc Code: ${docCode}   |   Month: ${monthLabel}   |   Meeting: ${week.meetingDate} (${week.weekRange})   |   Prepared By: ${preparedBy || week.minuteTaker || 'Logistics & Docs Team'}   |   Exported: ${generatedLabel}`;
+  ovMeta.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF0A5236' } };
+  ovMeta.fill = softGreenFill;
+  ovMeta.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  ov.getRow(2).height = 21;
+
+  ov.getRow(3).height = 10;
+
+  const ovHeaders = ['Metric Category', 'Indicator', 'Count / Value', 'Notes / Breakdown', 'Team', 'Reference'];
+  const ovHRow = ov.getRow(4);
+  ovHRow.height = 24;
+  ovHeaders.forEach((h, idx) => {
+    const c = ovHRow.getCell(idx + 1);
+    c.value = h;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.fill = darkBrandFill;
+    c.alignment = { vertical: 'middle', horizontal: idx === 2 ? 'right' : 'left' };
+  });
+
+  const kpiRows: Array<[string, string, string | number, string, string, string]> = [
+    ['Logistics', 'A. Last Week Shipments', week.shipments.length, `${totalContainers} containers loaded${planPace ? ` (pace ${planPace.toFixed(1)}/wk)` : ''}`, 'Rhobot · Bereket · Chaltu', 'Sec A'],
+    ['Logistics', 'B. Load Train Scheduled', week.loadTrain.length, `${trainContainers} containers queued`, 'Rhobot · Bereket · Chaltu', 'Sec B'],
+    ['Logistics', 'C. Last Week Clues', clueRows.length, 'Upcoming contracts flagged for follow-up', 'Rhobot · Bereket · Chaltu', 'Sec C'],
+    ['Logistics', 'D. Assigned Contracts & Status', assignedRows.length, assignedRows.length ? `${assignedRows.filter((r) => Boolean(r.status)).length} with live status set` : 'None assigned this week', 'Rhobot · Bereket · Chaltu', 'Sec D'],
+    ['Documentation', 'E1. Vessels Loaded', week.vesselsLoaded.length, week.vesselsLoaded.map((v) => v.contract).filter(Boolean).slice(0, 4).join(', ') || '—', 'Bontu · George', 'Sec E1'],
+    ['Documentation', 'E2. Vessels Planned', week.vesselsPlanned.length, week.vesselsPlanned.map((v) => v.shipment).filter(Boolean).slice(0, 4).join(', ') || '—', 'Bontu · George', 'Sec E2'],
+    ['Documentation', 'F. Docs Waiting (Total)', docsWaitingTotal, `ICO ${week.docsWaiting.icoAnnexQuality.length} · Orig B/L ${week.docsWaiting.originalBl.length} · Corr ${week.docsWaiting.blCorrection.length} · Draft ${week.docsWaiting.draftBl.length}`, 'Bontu · George', 'Sec F'],
+    ['Documentation', 'B/L Corrections Raised (Rule of 3)', week.blCorrectionsRaised ?? week.docsWaiting.blCorrection.length, (week.blCorrectionsRaised ?? week.docsWaiting.blCorrection.length) >= 3 ? 'ALERT: Reached Rule of 3 threshold' : 'Within threshold', 'Bontu · George', 'Rule of 3'],
+    ['Documentation', 'G. Docs To Be Sent', week.docsToSend.length, `${docsSentDoneCount} marked sent · ${Math.max(0, week.docsToSend.length - docsSentDoneCount)} pending`, 'Bontu · George', 'Sec G'],
+    ['Finance', 'H. Payments Paid (USD)', paidTotal, `${week.paymentsPaid.length} payment entries`, 'Finance / Management', 'Sec H'],
+    ['Finance', 'H. Payments Waiting (USD)', waitingTotal, `${week.paymentsWaiting.length} awaiting collection`, 'Finance / Management', 'Sec H'],
+    ['Finance', 'H. Payments Overdue (USD)', overdueTotal, `${week.paymentsOverdue.length} overdue items`, 'Finance / Management', 'Sec H'],
+    ['Finance', 'I. Logistics & Carrier Costs (Birr)', costsTotal, `${week.costs.length} recorded carrier/logistics bills`, 'Finance / Logistics', 'Sec I'],
+  ];
+
+  kpiRows.forEach((vals, idx) => {
+    const r = ov.getRow(5 + idx);
+    r.height = 21;
+    vals.forEach((val, colIdx) => {
+      const c = r.getCell(colIdx + 1);
+      c.value = val;
+      c.font = {
+        name: 'Calibri',
+        size: 10,
+        bold: colIdx === 1 || colIdx === 2,
+        color: {
+          argb:
+            colIdx === 2 && String(vals[1]).includes('Overdue') && Number(val) > 0
+              ? 'FFB3261E'
+              : 'FF15201A',
+        },
+      };
+      if (idx % 2 === 1) c.fill = zebraFill;
+      c.border = thinBorder;
+      c.alignment = { vertical: 'middle', horizontal: colIdx === 2 ? 'right' : 'left' };
+      if (colIdx === 2 && typeof val === 'number') {
+        c.numFmt = String(vals[1]).includes('USD')
+          ? '$#,##0.00'
+          : String(vals[1]).includes('Birr')
+          ? '#,##0.00'
+          : '#,##0.##';
+      }
+    });
+  });
+
+  [18, 34, 18, 46, 26, 12].forEach((w, i) => {
+    ov.getColumn(i + 1).width = w;
+  });
+
+  // ── Sheet 2: Shipments & Assigned ───────────────────────────────────
+  const sh = workbook.addWorksheet('Shipments & Assigned', {
+    views: [{ state: 'frozen', ySplit: 4 }],
+    pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+  });
+
+  sh.mergeCells('A1:I1');
+  const shTitle = sh.getCell('A1');
+  shTitle.value = `DAYE BENSA — WEEK ${week.weekNo} LOGISTICS OPERATIONS (SECTIONS A, B, C & D)`;
+  shTitle.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  shTitle.fill = brandFill;
+  shTitle.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  sh.getRow(1).height = 28;
+
+  sh.mergeCells('A2:I2');
+  const shMeta = sh.getCell('A2');
+  shMeta.value = `${docCode}   |   ${week.meetingDate} (${week.weekRange})   |   Shipments: ${week.shipments.length} (${totalContainers} cont)   |   Load Train: ${week.loadTrain.length}   |   Clues: ${clueRows.length}   |   Assigned: ${assignedRows.length}`;
+  shMeta.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF0A5236' } };
+  shMeta.fill = softGreenFill;
+  shMeta.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  sh.getRow(2).height = 20;
+  sh.getRow(3).height = 8;
+
+  const shHeaders = [
+    'Section',
+    'Contract No.',
+    'Buyer',
+    'Certificate No.',
+    'Containers',
+    'Stage / Live Status',
+    'Key Date',
+    'Officer / Owner',
+    'Remarks / Notes',
+  ];
+  const shHRow = sh.getRow(4);
+  shHRow.height = 24;
+  shHeaders.forEach((h, idx) => {
+    const c = shHRow.getCell(idx + 1);
+    c.value = h;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.fill = darkBrandFill;
+    c.alignment = { vertical: 'middle', horizontal: idx === 4 ? 'right' : 'left' };
+  });
+
+  sh.autoFilter = {
+    from: { row: 4, column: 1 },
+    to: { row: 4, column: shHeaders.length },
+  };
+
+  let shRowIdx = 5;
+  const pushShRow = (vals: Array<string | number | null>, isAlt: boolean) => {
+    const row = sh.getRow(shRowIdx++);
+    row.height = 20;
+    vals.forEach((v, colIdx) => {
+      const c = row.getCell(colIdx + 1);
+      c.value = v === null || v === '' ? '—' : v;
+      c.font = {
+        name: 'Calibri',
+        size: 10,
+        bold: colIdx === 1 || colIdx === 5,
+        color: { argb: 'FF15201A' },
+      };
+      if (isAlt) c.fill = zebraFill;
+      c.border = thinBorder;
+      c.alignment = {
+        vertical: 'middle',
+        horizontal: colIdx === 4 ? 'right' : 'left',
+        wrapText: colIdx === 8,
+      };
+      if (colIdx === 4 && typeof v === 'number') c.numFmt = '#,##0.##';
+    });
+  };
+
+  const pushShBanner = (label: string) => {
+    sh.mergeCells(`A${shRowIdx}:I${shRowIdx}`);
+    const c = sh.getCell(`A${shRowIdx}`);
+    c.value = label;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0A5236' } };
+    c.fill = sectionFill;
+    c.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    sh.getRow(shRowIdx).height = 20;
+    shRowIdx++;
+  };
+
+  pushShBanner(`A. LAST WEEK SHIPMENTS (${week.shipments.length} rows · ${totalContainers} containers)`);
+  if (week.shipments.length === 0) {
+    pushShRow(['A. Shipment', 'No shipments recorded', '', '', null, '', '', '', ''], false);
+  } else {
+    week.shipments.forEach((s, i) => {
+      pushShRow(
+        [
+          'A. Shipment',
+          s.contractNo,
+          s.buyer,
+          s.certNo,
+          s.containers,
+          s.stage ? STAGE_STYLE[s.stage]?.label || s.stage : 'Loaded',
+          s.stageDate || s.vesselPlan || '',
+          s.owner || 'Rhobot',
+          s.remark,
+        ],
+        i % 2 === 1
+      );
+    });
+  }
+
+  pushShBanner(`B. LOAD TRAIN (${week.loadTrain.length} rows · ${trainContainers} containers)`);
+  if (week.loadTrain.length === 0) {
+    pushShRow(['B. Load Train', 'No load train rows recorded', '', '', null, '', '', '', ''], false);
+  } else {
+    week.loadTrain.forEach((t, i) => {
+      pushShRow(
+        ['B. Load Train', t.contractNo, t.buyer, t.certNo, t.containers, 'Scheduled', t.trainDate, 'Logistics', ''],
+        i % 2 === 1
+      );
+    });
+  }
+
+  pushShBanner(`C. LAST WEEK CLUES (${clueRows.length} rows)`);
+  if (clueRows.length === 0) {
+    pushShRow(['C. Clue', 'No clues logged', '', '', null, '', '', '', ''], false);
+  } else {
+    clueRows.forEach((cl, i) => {
+      pushShRow(
+        ['C. Clue', cl.contractNo, cl.buyer, cl.certNo, null, cl.status || 'Upcoming', cl.statusDate || '', cl.owner || 'Logistics', cl.remark],
+        i % 2 === 1
+      );
+    });
+  }
+
+  pushShBanner(`D. ASSIGNED CONTRACTS & STATUS (${assignedRows.length} rows)`);
+  if (assignedRows.length === 0) {
+    pushShRow(['D. Assigned', 'No assigned contracts logged', '', '', null, '', '', '', ''], false);
+  } else {
+    assignedRows.forEach((as, i) => {
+      pushShRow(
+        ['D. Assigned', as.contractNo, as.buyer, as.certNo, null, as.status || 'Pending status', as.statusDate || '', as.owner || 'Rhobot', as.remark],
+        i % 2 === 1
+      );
+    });
+  }
+
+  [16, 18, 22, 15, 12, 26, 14, 16, 36].forEach((w, i) => {
+    sh.getColumn(i + 1).width = w;
+  });
+
+  // ── Sheet 3: Documentation Logs ─────────────────────────────────────
+  const dm = workbook.addWorksheet('Documentation Logs', {
+    views: [{ state: 'frozen', ySplit: 4 }],
+    pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+  });
+
+  dm.mergeCells('A1:G1');
+  const dmTitle = dm.getCell('A1');
+  dmTitle.value = `DAYE BENSA — WEEK ${week.weekNo} DOCUMENTATION LOGS (SECTIONS D1, D2, E & F)`;
+  dmTitle.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  dmTitle.fill = brandFill;
+  dmTitle.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  dm.getRow(1).height = 28;
+
+  dm.mergeCells('A2:G2');
+  const dmMeta = dm.getCell('A2');
+  dmMeta.value = `${docCode}   |   ${week.meetingDate}   |   Vessels Loaded: ${week.vesselsLoaded.length}   |   Vessels Planned: ${week.vesselsPlanned.length}   |   Docs Waiting: ${docsWaitingTotal}   |   Docs To Send: ${week.docsToSend.length} (${docsSentDoneCount} sent)`;
+  dmMeta.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF0A5236' } };
+  dmMeta.fill = softGreenFill;
+  dmMeta.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  dm.getRow(2).height = 20;
+  dm.getRow(3).height = 8;
+
+  const dmHeaders = [
+    'Section / Category',
+    'Contract / Last Week Plan',
+    'Next Week Plan / Details',
+    'Document Type / Status',
+    'Date (Loaded / Plan / Sent)',
+    'Officer',
+    'Remark / Notes',
+  ];
+  const dmHRow = dm.getRow(4);
+  dmHRow.height = 24;
+  dmHeaders.forEach((h, idx) => {
+    const c = dmHRow.getCell(idx + 1);
+    c.value = h;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.fill = darkBrandFill;
+    c.alignment = { vertical: 'middle', horizontal: 'left' };
+  });
+
+  dm.autoFilter = {
+    from: { row: 4, column: 1 },
+    to: { row: 4, column: dmHeaders.length },
+  };
+
+  let dmRowIdx = 5;
+  const pushDmBanner = (label: string) => {
+    dm.mergeCells(`A${dmRowIdx}:G${dmRowIdx}`);
+    const c = dm.getCell(`A${dmRowIdx}`);
+    c.value = label;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0A5236' } };
+    c.fill = sectionFill;
+    c.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    dm.getRow(dmRowIdx).height = 20;
+    dmRowIdx++;
+  };
+
+  const pushDmRow = (vals: string[], isAlt: boolean) => {
+    const row = dm.getRow(dmRowIdx++);
+    row.height = 20;
+    vals.forEach((v, colIdx) => {
+      const c = row.getCell(colIdx + 1);
+      c.value = v || '—';
+      c.font = {
+        name: 'Calibri',
+        size: 10,
+        bold: colIdx === 1 || colIdx === 3,
+        color: { argb: 'FF15201A' },
+      };
+      if (isAlt) c.fill = zebraFill;
+      c.border = thinBorder;
+      c.alignment = { vertical: 'middle', horizontal: 'left', wrapText: colIdx === 6 };
+    });
+  };
+
+  pushDmBanner(`E1. VESSEL LOADED (${week.vesselsLoaded.length})`);
+  if (week.vesselsLoaded.length === 0) {
+    pushDmRow(['E1. Vessel Loaded', 'None recorded', '', '', '', 'Bontu · George', ''], false);
+  } else {
+    week.vesselsLoaded.forEach((v, i) => {
+      pushDmRow(['E1. Vessel Loaded', v.contract, '', 'Loaded on vessel', v.dateLoaded, 'Bontu · George', v.remark], i % 2 === 1);
+    });
+  }
+
+  pushDmBanner(`E2. VESSEL PLANNED (${week.vesselsPlanned.length})`);
+  if (week.vesselsPlanned.length === 0) {
+    pushDmRow(['E2. Vessel Planned', 'None recorded', '', '', '', 'Bontu · George', ''], false);
+  } else {
+    week.vesselsPlanned.forEach((v, i) => {
+      pushDmRow(['E2. Vessel Planned', v.shipment, '', 'Planned vessel', v.plannedDate, 'Bontu · George', v.remark], i % 2 === 1);
+    });
+  }
+
+  pushDmBanner(`F. DOCS WAITING (${docsWaitingTotal} contracts · B/L Corrections Raised: ${week.blCorrectionsRaised ?? week.docsWaiting.blCorrection.length})`);
+  const waitingGroups: Array<[string, string[]]> = [
+    ['ICO / Annex / Quality', week.docsWaiting.icoAnnexQuality],
+    ['Original B/L', week.docsWaiting.originalBl],
+    ['B/L Correction', week.docsWaiting.blCorrection],
+    ['Draft B/L', week.docsWaiting.draftBl],
+  ];
+  let wCount = 0;
+  waitingGroups.forEach(([groupLabel, list]) => {
+    list.forEach((contractNo) => {
+      pushDmRow(['F. Docs Waiting', contractNo, '', groupLabel, '', 'Bontu · George', 'Awaiting release'], wCount % 2 === 1);
+      wCount++;
+    });
+  });
+  if (wCount === 0) {
+    pushDmRow(['F. Docs Waiting', 'No waiting documents', '', '', '', 'Bontu · George', ''], false);
+  }
+
+  pushDmBanner(`G. DOCS TO BE SENT (${week.docsToSend.length} entries · ${docsSentDoneCount} sent)`);
+  if (week.docsToSend.length === 0) {
+    pushDmRow(['G. Docs To Be Sent', 'None queued', '', '', '', 'Bontu · George', ''], false);
+  } else {
+    week.docsToSend.forEach((d, i) => {
+      pushDmRow(
+        [
+          'G. Docs To Be Sent',
+          d.lastWeekPlan,
+          d.nextWeekPlan,
+          d.status || d.type || 'Pending',
+          d.sentDate || d.doneAt || '',
+          d.owner || 'Bontu · George',
+          d.note || '',
+        ],
+        i % 2 === 1
+      );
+    });
+  }
+
+  [22, 26, 26, 24, 18, 16, 30].forEach((w, i) => {
+    dm.getColumn(i + 1).width = w;
+  });
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `dbc-week-${wkTag}-shipments-and-docs-${today}.xlsx`;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
